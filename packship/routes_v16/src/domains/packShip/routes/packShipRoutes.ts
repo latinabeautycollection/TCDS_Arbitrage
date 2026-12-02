@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { routeError } from "../auth/PackShipPrincipalResolver";
 import type { PackShipPrincipalResolver } from "../auth/PackShipPrincipalResolver";
 import type { PackShipRouteService } from "../services/PackShipRouteService";
 import { requireOperationHeaders } from "../http/operationHeaders";
@@ -10,6 +11,24 @@ export function buildPackShipRoutes(input:{
   service: PackShipRouteService;
 }):Router{
   const r=Router();
+
+  // PS-Q01: Authenticated, read-only and facility-bound queue. Must precede /:taskId.
+  r.get("/api/v1/packing/tasks", async(req,res,next)=>{
+    try {
+      const p=await input.principalResolver.resolve(req,res,false);
+      const scope=req.query.scope===undefined?'available':req.query.scope;
+      if (scope!=='mine' && scope!=='available') throw routeError(400,'PACKSHIP_QUEUE_SCOPE_INVALID');
+      const rawLimit=req.query.limit===undefined?'25':req.query.limit;
+      if (typeof rawLimit!=='string' || !/^(?:[1-9]|[1-4][0-9]|50)$/.test(rawLimit))
+        throw routeError(400,'PACKSHIP_QUEUE_LIMIT_INVALID');
+      const rawCursor=req.query.cursor;
+      if (rawCursor!==undefined && (typeof rawCursor!=='string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawCursor)))
+        throw routeError(400,'PACKSHIP_QUEUE_CURSOR_INVALID');
+      res.setHeader('Cache-Control','private, no-store');
+      res.json(await input.service.listTasks(p.authSessionId,scope,Number(rawLimit),rawCursor??null));
+    }catch(e){next(e)}
+  });
 
   r.get("/api/v1/packing/tasks/:taskId", async(req,res,next)=>{
     try{
