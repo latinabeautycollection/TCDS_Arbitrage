@@ -88,7 +88,7 @@ BEGIN
        'stationCode',station_code,'claimState',claim_state,
        'claimExpiresAt',claim_expires_at,'carrierCutoffAt',carrier_cutoff_at)
     ORDER BY rn) FILTER (WHERE rn<=p_limit),'[]'::jsonb),
-    max(packing_task_id) FILTER (WHERE rn=p_limit),
+    (SELECT packing_task_id FROM numbered WHERE rn=p_limit),
     coalesce(bool_or(rn>p_limit),false)
   INTO v_rows,v_cursor,v_has_more FROM numbered;
 
