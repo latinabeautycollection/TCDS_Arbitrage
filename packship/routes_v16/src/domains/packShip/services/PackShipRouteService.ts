@@ -31,6 +31,17 @@ export class PackShipRouteService {
     return this.mapper.map(result.task);
   }
 
+  async listTasks(authSessionId:string, scope:'mine'|'available', limit:number, cursor:string|null) {
+    const result = await this.repo.listTasks(authSessionId,scope,limit,cursor);
+    if (!result || typeof result!=='object' || Array.isArray(result)) throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+    const obj = result as Record<string,unknown>;
+    if (obj.contractVersion!=='packship.queue.v1' || obj.scope!==scope || !Array.isArray(obj.tasks) ||
+        obj.tasks.length>limit || (obj.nextCursor!==null && typeof obj.nextCursor!=='string')) {
+      throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+    }
+    return result;
+  }
+
   async listPackagingOptions(authSessionId:string,taskId:string):Promise<PackagingOptionsResponse>{
     return mapPackagingOptions(await this.repo.listPackagingOptions(authSessionId,taskId),taskId);
   }
