@@ -13,7 +13,9 @@ AS $function$
 DECLARE
   a warehouse.packship_actor_t;
   v_now timestamptz := clock_timestamp();
-  v_anchor record;
+  v_anchor_priority smallint;
+  v_anchor_opened_at timestamptz;
+  v_anchor_id uuid;
   v_rows jsonb;
   v_cursor uuid;
   v_has_more boolean;
@@ -27,7 +29,8 @@ BEGIN
   END IF;
   -- The continuation anchor must remain visible to this exact session scope.
   IF p_after_task_id IS NOT NULL THEN
-    SELECT t.priority, t.opened_at, t.packing_task_id INTO v_anchor
+    SELECT t.priority, t.opened_at, t.packing_task_id
+      INTO v_anchor_priority, v_anchor_opened_at, v_anchor_id
     FROM warehouse.packing_tasks t
     LEFT JOIN LATERAL (
       SELECT c.employee_id, c.device_id, c.packing_task_claim_id
@@ -71,10 +74,10 @@ BEGIN
       AND ((p_scope='mine' AND c.employee_id=a.employee_id AND c.device_id=a.device_id)
         OR (p_scope='available' AND c.packing_task_claim_id IS NULL))
       -- Reverse priority ordering, then ascending date and ID.
-      AND (p_after_task_id IS NULL OR t.priority<v_anchor.priority
-        OR (t.priority=v_anchor.priority AND t.opened_at>v_anchor.opened_at)
-        OR (t.priority=v_anchor.priority AND t.opened_at=v_anchor.opened_at
-          AND t.packing_task_id>v_anchor.packing_task_id))
+      AND (p_after_task_id IS NULL OR t.priority<v_anchor_priority
+        OR (t.priority=v_anchor_priority AND t.opened_at>v_anchor_opened_at)
+        OR (t.priority=v_anchor_priority AND t.opened_at=v_anchor_opened_at
+          AND t.packing_task_id>v_anchor_id))
   ), numbered AS (
     SELECT *, row_number() OVER (
       ORDER BY priority DESC, opened_at ASC, packing_task_id ASC
