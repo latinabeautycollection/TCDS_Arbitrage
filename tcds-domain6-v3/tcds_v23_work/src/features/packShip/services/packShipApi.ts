@@ -1,4 +1,5 @@
 import type { PackagingOptions, PackShipTask } from '../types/packShipTypes';
+import type { PackShipQueueScope, PackShipQueueResponse } from '../types/packShipQueueTypes';
 import type { PackShipMessage } from '../types/packShipMessages';
 import type { PackShipLabelPairEvidence } from '../scanning/packShipLabelEvidence';
 
@@ -93,6 +94,11 @@ async function request<T>(path: string, init: RequestInit = {}, idempotencyKey?:
 // Calls given an OperationContext send its ids on every attempt, so a retry is recognised
 // as the same operation; without one, each call gets new ids.
 export const packShipApi = {
+  listTasks: (scope: PackShipQueueScope, limit = 25, cursor: string | null = null) => {
+    const search = new URLSearchParams({ scope, limit: String(limit) });
+    if (cursor) search.set('cursor', cursor);
+    return request<PackShipQueueResponse>(`/api/v1/packing/tasks?${search.toString()}`);
+  },
   getTask: (taskId: string) => request<PackShipTask>(`/api/v1/packing/tasks/${encodeURIComponent(taskId)}`),
   getPackagingOptions: (taskId: string) => request<PackagingOptions>(`/api/v1/packing/tasks/${encodeURIComponent(taskId)}/packaging-options`),
   claim: (taskId: string, operation?: OperationContext) => request<PackShipTask>(`/api/v1/packing/tasks/${taskId}/claim`, { method: 'POST', body: '{}' }, operation?.clientOperationId ?? uuid(), operation?.correlationId),
