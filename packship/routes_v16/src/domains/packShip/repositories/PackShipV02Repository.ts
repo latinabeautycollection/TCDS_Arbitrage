@@ -9,6 +9,17 @@ import type {
 export class PackShipV02Repository {
   constructor(private readonly pool: Pool) {}
 
+  async listTasks(authSessionId: string, scope: 'mine' | 'available', limit: number, cursor: string | null): Promise<unknown> {
+    const result = await this.pool.query<{result: unknown}>(
+      "select warehouse.packship_list_tasks_v1($1::uuid,$2::text,$3::integer,$4::uuid) result",
+      [authSessionId, scope, limit, cursor],
+    );
+    if (!result.rows[0] || typeof result.rows[0].result !== 'object' || result.rows[0].result === null) {
+      throw new Error("PACKSHIP_QUEUE_RESULT_INVALID");
+    }
+    return result.rows[0].result;
+  }
+
   async getTask(authSessionId: string, taskId: string): Promise<V02Result> {
     return this.call(
       `select warehouse.packship_get_task_v2($1::uuid,$2::uuid) result`,
