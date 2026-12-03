@@ -31,6 +31,60 @@ export class PackShipRouteService {
     return this.mapper.map(result.task);
   }
 
+  async listTasks(authSessionId:string,scope:'mine'|'available',limit:number,cursor:string|null) {
+    const value=await this.repo.listTasks(authSessionId,scope,limit,cursor);
+    if(!value||typeof value!=='object'||Array.isArray(value))throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+    const a=value as Record<string,unknown>;
+    if(a.contractVersion!=='packship.queue.v1.1'||a.scope!==scope||!Array.isArray(a.tasks)
+      ||a.tasks.length>limit||(a.nextCursor!==null&&typeof a.nextCursor!=='string')
+      ||typeof a.generatedAt!=='string'||!Number.isFinite(Date.parse(a.generatedAt))||
+      (a.nextCursor!==null&&!/^[A-Za-z0-9+/=]{16,1024}$/.test(a.nextCursor)))
+      throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+    const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    for(const item of a.tasks){
+      if(!item||typeof item!=='object'||Array.isArray(item))throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+      const t=item as Record<string,unknown>;
+      if(typeof t.priority!=='number'||typeof t.rowVersion!=='number'||
+        typeof t.expectedItemCount!=='number'||typeof t.verifiedItemCount!=='number'||
+        typeof t.blockingExceptionCount!=='number') throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+      if(typeof t.taskId!=='string'||!uuid.test(t.taskId)||typeof t.taskNumber!=='string'||
+        typeof t.taskStatus!=='string'||!Number.isInteger(t.priority)||
+        !Number.isSafeInteger(t.rowVersion)||(t.claimState!=='MINE'&&t.claimState!=='AVAILABLE')||
+        !Number.isSafeInteger(t.expectedItemCount)||!Number.isSafeInteger(t.verifiedItemCount)||
+        !Number.isSafeInteger(t.blockingExceptionCount)||t.expectedItemCount<0||
+        t.verifiedItemCount<0||t.verifiedItemCount>t.expectedItemCount||t.blockingExceptionCount<0||
+        (t.stationCode!==null&&typeof t.stationCode!=='string')||
+        (t.claimExpiresAt!==null&&(typeof t.claimExpiresAt!=='string'||!Number.isFinite(Date.parse(t.claimExpiresAt))))||
+        (t.carrierCutoffAt!==null&&(typeof t.carrierCutoffAt!=='string'||!Number.isFinite(Date.parse(t.carrierCutoffAt)))))
+        throw routeError(502,'PACKSHIP_QUEUE_RESULT_INVALID');
+    }
+    return value as {contractVersion:string;scope:string;tasks:unknown[];nextCursor:string|null;generatedAt:string};
+  }
+
+  async lookupTaskNumber(authSessionId:string,taskNumber:string) {
+    const value=await this.repo.lookupTaskNumber(authSessionId,taskNumber);
+    if(!value||typeof value!=='object'||Array.isArray(value))throw routeError(502,'PACKSHIP_LOOKUP_RESULT_INVALID');
+    const o=value as Record<string,unknown>;
+    const validUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if(typeof o.found!=='boolean'||
+       (o.found===true && (typeof o.taskId!=='string'||!validUuid.test(o.taskId)))||
+       (o.found===false && o.taskId!==undefined))
+      throw routeError(502,'PACKSHIP_LOOKUP_RESULT_INVALID');
+    return value;
+  }
+
+  async getDisplayEvidence(authSessionId:string,taskId:string) {
+    const data=await this.repo.getDisplayEvidence(authSessionId,taskId);
+    if(!data||typeof data!=='object'||Array.isArray(data))throw routeError(502,'PACKSHIP_DISPLAY_RESULT_INVALID');
+    const d=data as Record<string,unknown>;
+    if(d.contractVersion!=='packship.display.v1.1'||d.taskId!==taskId||
+      (typeof d.taskRowVersion!=='number'||!Number.isSafeInteger(d.taskRowVersion))||
+      !d.measurement||typeof d.measurement!=='object'||
+      (d.trackingNumber!==null&&typeof d.trackingNumber!=='string'))
+      throw routeError(502,'PACKSHIP_DISPLAY_RESULT_INVALID');
+    return data;
+  }
+
   async listPackagingOptions(authSessionId:string,taskId:string):Promise<PackagingOptionsResponse>{
     return mapPackagingOptions(await this.repo.listPackagingOptions(authSessionId,taskId),taskId);
   }

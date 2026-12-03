@@ -9,16 +9,40 @@ import type {
 export class PackShipV02Repository {
   constructor(private readonly pool: Pool) {}
 
+  async listTasks(authSessionId:string,scope:'mine'|'available',limit:number,cursor:string|null):Promise<unknown> {
+    const result=await this.pool.query<{result:unknown}>(
+      'select warehouse.packship_list_tasks_v11($1::uuid,$2::text,$3::integer,$4::text) result',
+      [authSessionId,scope,limit,cursor]);
+    if(!result.rows[0]?.result)throw new Error('PACKSHIP_QUEUE_RESULT_INVALID');
+    return result.rows[0].result;
+  }
+
+  async lookupTaskNumber(authSessionId:string,taskNumber:string):Promise<unknown> {
+    const result=await this.pool.query<{result:unknown}>(
+      'select warehouse.packship_lookup_task_number_v12($1::uuid,$2::text) result',
+      [authSessionId,taskNumber]);
+    if(!result.rows[0]?.result)throw new Error('PACKSHIP_LOOKUP_RESULT_INVALID');
+    return result.rows[0].result;
+  }
+
+  async getDisplayEvidence(authSessionId:string,taskId:string):Promise<unknown> {
+    const result=await this.pool.query<{result:unknown}>(
+      'select warehouse.packship_get_display_evidence_v11($1::uuid,$2::uuid) result',
+      [authSessionId,taskId]);
+    if(!result.rows[0]?.result)throw new Error('PACKSHIP_DISPLAY_RESULT_INVALID');
+    return result.rows[0].result;
+  }
+
   async getTask(authSessionId: string, taskId: string): Promise<V02Result> {
     return this.call(
-      `select warehouse.packship_get_task_v2($1::uuid,$2::uuid) result`,
+      `select warehouse.packship_get_task_station_v13($1::uuid,$2::uuid) result`,
       [authSessionId, taskId],
     );
   }
 
   async listPackagingOptions(authSessionId: string, taskId: string): Promise<V022PackagingOptionsResult> {
     return this.call(
-      `select warehouse.packship_list_packaging_options_v2($1::uuid,$2::uuid) result`,
+      `select warehouse.packship_list_packaging_options_station_v13($1::uuid,$2::uuid) result`,
       [authSessionId, taskId],
     ) as Promise<V022PackagingOptionsResult>;
   }

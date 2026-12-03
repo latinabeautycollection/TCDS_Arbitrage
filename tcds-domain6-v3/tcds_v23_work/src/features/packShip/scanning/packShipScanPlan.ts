@@ -61,6 +61,8 @@ export function derivePackShipScanPlan(
   task: PackShipTask,
   pendingTracking: PendingTrackingProof | null,
 ): PackShipScanPlan | null {
+  if (['OUTBOUND_STAGED','CANCELLED','ABANDONED','EXCEPTION','HANDED_TO_CARRIER']
+      .includes(task.taskStatus ?? '')) return null;
   const common = {
     workflowEntityId: task.taskId,
     captureSource: "SCANDIT_WEB" as const,

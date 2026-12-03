@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { buildPackShipQueueRoute } from "./packShipQueueRoutes";
 import type { PackShipPrincipalResolver } from "../auth/PackShipPrincipalResolver";
 import type { PackShipRouteService } from "../services/PackShipRouteService";
 import { requireOperationHeaders } from "../http/operationHeaders";
@@ -11,6 +12,8 @@ export function buildPackShipRoutes(input:{
 }):Router{
   const r=Router();
 
+  r.use(buildPackShipQueueRoute(input));
+
   r.get("/api/v1/packing/tasks/:taskId", async(req,res,next)=>{
     try{
       const p=await input.principalResolver.resolve(req,res,false);
@@ -21,6 +24,15 @@ export function buildPackShipRoutes(input:{
   });
 
   // V0.2.2: the boxes this task may use (eligibility enforced again by POST .../package). Read-only, no CSRF.
+  r.get("/api/v1/packing/tasks/:taskId/display-evidence", async(req,res,next)=>{
+    try {
+      const p=await input.principalResolver.resolve(req,res,false);
+      validatePackShipRequest(req,"getTask");
+      res.setHeader("Cache-Control","private, no-store");
+      res.json(await input.service.getDisplayEvidence(p.authSessionId,req.params.taskId));
+    }catch(e){next(e)}
+  });
+
   r.get("/api/v1/packing/tasks/:taskId/packaging-options", async(req,res,next)=>{
     try{
       const p=await input.principalResolver.resolve(req,res,false);

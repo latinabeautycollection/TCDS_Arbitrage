@@ -79,7 +79,7 @@ export function DeviceSetupPage() {
   }
 
   return (
-    <main className="mx-auto max-w-lg space-y-5 p-5">
+    <main className="mx-auto w-full min-w-0 max-w-lg space-y-5 overflow-x-hidden p-4 sm:p-5">
       <h1 className="text-2xl font-semibold">Set up this device</h1>
       {existing ? (
         <section className="space-y-3 rounded-xl border p-4">
@@ -99,7 +99,7 @@ export function DeviceSetupPage() {
             {publicKey && (
               <>
                 <p className="text-sm">Send this public key to your administrator to register the device:</p>
-                <textarea readOnly className="h-28 w-full rounded border p-2 font-mono text-xs" value={publicKey} onFocus={e => e.currentTarget.select()} />
+                <textarea readOnly className="h-28 min-w-0 w-full max-w-full rounded border p-2 font-mono text-xs" value={publicKey} onFocus={e => e.currentTarget.select()} />
                 <button className="rounded-lg border px-4 py-2" onClick={() => navigator.clipboard?.writeText(publicKey)}>Copy public key</button>
               </>
             )}
@@ -110,7 +110,7 @@ export function DeviceSetupPage() {
               {(['deviceId', 'credentialId', 'facilityId', 'stationId'] as const).map(k => (
                 <label key={k} className="block text-sm">
                   {k === 'stationId' ? 'Station id (optional)' : k.replace(/Id$/, ' id').replace(/^./, c => c.toUpperCase())}
-                  <input className="mt-1 w-full rounded border p-2 font-mono text-xs" value={form[k]} autoCapitalize="none" autoCorrect="off"
+                  <input className="mt-1 min-w-0 w-full max-w-full rounded border p-2 font-mono text-xs" value={form[k]} autoCapitalize="none" autoCorrect="off"
                          onChange={e => setForm({ ...form, [k]: e.target.value })} />
                 </label>
               ))}

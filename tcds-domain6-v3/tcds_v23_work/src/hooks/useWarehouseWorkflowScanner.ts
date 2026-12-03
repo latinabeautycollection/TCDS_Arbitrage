@@ -15,6 +15,8 @@ export interface UseWarehouseWorkflowScannerOptions {
    */
   createCoordinator: (scanner: ScannerControl) => WorkflowScanCoordinator;
   context: WorkflowScanCoordinatorContext;
+  /** PWA hotfix: one observation dispatch until explicit next-step begin; defaults off. */
+  singleFlightUntilRestart?: boolean;
 }
 
 export type WorkflowCaptureState =
@@ -62,6 +64,11 @@ export function useWarehouseWorkflowScanner(
   // blocked behind it, a camera restart, or a retry attempted offline.
   const [retryAvailable, setRetryAvailable] = useState(false);
   const submittedObservation = useRef<string | null>(null);
+  const singleFlightLocked = useRef(false);
+  // HF-02 (Pack/Ship single-flight only): true from observation dispatch until its decision is settled.
+  const dispatching = useRef(false);
+  const singleFlight = useRef(options.singleFlightUntilRestart === true);
+  singleFlight.current = options.singleFlightUntilRestart === true;
 
   // Every path settles into a decision. Whatever the coordinator throws, the screen is
   // never left on VALIDATING with the scanner paused.
@@ -75,15 +82,24 @@ export function useWarehouseWorkflowScanner(
     setDecision(next);
     setCaptureState(captureStateFor(next));
     setRetryAvailable(next.nextAction === "RECONCILE" || Boolean(coordinator.pendingObservation));
-    if (next.nextAction === "RESUME_SAME_PROFILE") {
+    dispatching.current = false;
+    // HF-02: under single-flight a settled decision never re-arms capture by itself. The latch stays closed and
+    // the panel stops the camera; RESUME_SAME_PROFILE is honoured by the operator's intentional Scan Again,
+    // which restarts the same profile through begin(). Other workflows keep the certified automatic resume.
+    if (next.nextAction === "RESUME_SAME_PROFILE" && !singleFlight.current) {
       await scannerRef.current.resume().catch(() => undefined);
     }
   }, [coordinator]);
 
   /** Resolves the capture policy and starts the camera. A refused policy is a decision. */
   const begin = useCallback(async () => {
+    // HF-02: an intentional restart is refused while a dispatch is still settling or a scan's outcome is
+    // unknown; that scan must be reconciled with its original operation identity first.
+    if (singleFlight.current && (dispatching.current || coordinator.pendingObservation)) return;
     setDecision(null);
     setCaptureState("IDLE");
+    // Opened before capture starts, so the first observation of the new session is not dropped.
+    singleFlightLocked.current = false;
     try {
       await coordinator.begin(contextRef.current);
     } catch (error) {
@@ -96,11 +112,17 @@ export function useWarehouseWorkflowScanner(
   useEffect(() => {
     const observation = scanner.observation;
     if (!observation || submittedObservation.current === observation.observationId) return;
+    if (options.singleFlightUntilRestart && singleFlightLocked.current) return;
+    // Synchronous lock before the asynchronous coordinator dispatch.
+    if (options.singleFlightUntilRestart) {
+      singleFlightLocked.current = true;
+      dispatching.current = true;
+    }
 
     submittedObservation.current = observation.observationId;
     setCaptureState("VALIDATING");
     void settle(() => coordinator.onObservation(observation, contextRef.current));
-  }, [scanner.observation, coordinator, settle]);
+  }, [scanner.observation, coordinator, settle, options.singleFlightUntilRestart]);
 
   // A retry always targets the scan whose outcome is unknown, not whatever was scanned last.
   const retry = useCallback(async () => {

@@ -1,4 +1,6 @@
 import type { PackagingOptions, PackShipTask } from '../types/packShipTypes';
+import type { PackShipQueueResponse, PackShipQueueScope } from '../types/packShipQueueTypes';
+import type { PackShipDisplayEvidence } from '../types/packShipDisplayEvidenceTypes';
 import type { PackShipMessage } from '../types/packShipMessages';
 import type { PackShipLabelPairEvidence } from '../scanning/packShipLabelEvidence';
 
@@ -93,6 +95,15 @@ async function request<T>(path: string, init: RequestInit = {}, idempotencyKey?:
 // Calls given an OperationContext send its ids on every attempt, so a retry is recognised
 // as the same operation; without one, each call gets new ids.
 export const packShipApi = {
+  listTasks: (scope:PackShipQueueScope,limit=25,cursor:string|null=null) => {
+    const q=new URLSearchParams({scope,limit:String(limit)});
+    if(cursor)q.set('cursor',cursor);
+    return request<PackShipQueueResponse>(`/api/v1/packing/tasks?${q.toString()}`);
+  },
+  lookupTaskNumber: (taskNumber:string) => request<{found:boolean;taskId?:string}>(
+    `/api/v1/packing/tasks/lookup?${new URLSearchParams({taskNumber}).toString()}`),
+  getDisplayEvidence: (taskId:string) => request<PackShipDisplayEvidence>(
+    `/api/v1/packing/tasks/${encodeURIComponent(taskId)}/display-evidence`),
   getTask: (taskId: string) => request<PackShipTask>(`/api/v1/packing/tasks/${encodeURIComponent(taskId)}`),
   getPackagingOptions: (taskId: string) => request<PackagingOptions>(`/api/v1/packing/tasks/${encodeURIComponent(taskId)}/packaging-options`),
   claim: (taskId: string, operation?: OperationContext) => request<PackShipTask>(`/api/v1/packing/tasks/${taskId}/claim`, { method: 'POST', body: '{}' }, operation?.clientOperationId ?? uuid(), operation?.correlationId),

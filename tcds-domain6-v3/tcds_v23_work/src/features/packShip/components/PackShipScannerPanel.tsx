@@ -27,7 +27,12 @@ export interface PackShipScannerPanelProps {
   onRefresh: () => Promise<void>;
   onError: (error: unknown) => void;
   onReconciliationChange?: (active: boolean) => void;
+  /** HF-01: true while a scan is captured, validating, reconciling or awaiting a same-scan retry. */
+  onScanActivityChange?: (active: boolean) => void;
 }
+
+/** HF-02: what must happen before the operator may scan again after a settled, unsuccessful decision. */
+type ScanHold = null | "REFRESH" | "SUPERVISOR" | "REAUTHENTICATE";
 
 function isPackShipTask(value: unknown): value is PackShipTask {
   return Boolean(
@@ -164,6 +169,7 @@ function ActivePackShipScannerPanel({
   onRefresh,
   onError,
   onReconciliationChange,
+  onScanActivityChange,
 }: ActiveProps) {
   const createCoordinator = useCallback(
     (scanner: Parameters<typeof createPackShipCoordinator>[0]) =>
@@ -174,13 +180,29 @@ function ActivePackShipScannerPanel({
   const scanner = useWarehouseWorkflowScanner({
     createCoordinator,
     context: plan.context,
+    singleFlightUntilRestart: true,
   });
 
   const processedDecision = useRef<WorkflowScanDecision | null>(null);
+  const [hold, setHold] = useState<ScanHold>(null);
+  const scanInFlight =
+    scanner.captureState === "CAPTURED" ||
+    scanner.captureState === "VALIDATING" ||
+    scanner.captureState === "RECONCILING";
 
   useEffect(() => {
     onReconciliationChange?.(scanner.retryAvailable);
   }, [onReconciliationChange, scanner.retryAvailable]);
+
+  useEffect(() => {
+    onScanActivityChange?.(scanInFlight || scanner.retryAvailable);
+  }, [onScanActivityChange, scanInFlight, scanner.retryAvailable]);
+  useEffect(() => () => onScanActivityChange?.(false), [onScanActivityChange]);
+
+  // A supervisor or sign-in hold ends only when a newer authoritative task snapshot arrives.
+  useEffect(() => {
+    setHold((current) => (current === "SUPERVISOR" || current === "REAUTHENTICATE" ? null : current));
+  }, [task.rowVersion, task.lastUpdatedAt]);
 
   useEffect(() => {
     if (!disabled) return;
@@ -200,6 +222,7 @@ function ActivePackShipScannerPanel({
     processedDecision.current = decision;
 
     if (decision.outcome === "ACCEPTED" && decision.reasonCode === "TRACKING_SCAN_CAPTURED") {
+      void scanner.stop().catch(() => undefined);
       const tracking = trackingProofFrom(decision);
       if (!tracking) {
         onError(new PackShipApiError("TRACKING_SCAN_RESULT_MISSING"));
@@ -214,6 +237,7 @@ function ActivePackShipScannerPanel({
     }
 
     if (decision.outcome === "ACCEPTED" && isPackShipTask(decision.result)) {
+      void scanner.stop().catch(() => undefined);
       if (decision.result.taskId !== task.taskId) {
         void scanner.stop().catch(() => undefined);
         onError(new PackShipApiError("CROSS_TASK_RESPONSE_BLOCKED"));
@@ -225,16 +249,23 @@ function ActivePackShipScannerPanel({
       return;
     }
 
+    // HF-02: every settled decision that is not ACCEPTED stops capture. Camera shutdown is not what prevents a
+    // second dispatch (the hook's synchronous latch does); it stops a still-visible barcode being decoded again.
+    void scanner.stop().catch(() => undefined);
+
     if (decision.outcome === "RECONCILING") {
+      // The unknown scan keeps its observation, payload and operation identity inside the coordinator;
+      // only Reconcile Same Scan may resolve it.
       return;
     }
 
     if (decision.nextAction === "REFRESH_WORKFLOW") {
-      void onRefresh().catch(onError);
-    }
-
-    if (decision.nextAction === "STOP_SCANNER" || decision.nextAction === "REAUTHENTICATE") {
-      void scanner.stop().catch(() => undefined);
+      setHold("REFRESH");
+      void onRefresh().catch(onError).finally(() => setHold((current) => (current === "REFRESH" ? null : current)));
+    } else if (decision.nextAction === "SUPERVISOR_REVIEW") {
+      setHold("SUPERVISOR");
+    } else if (decision.nextAction === "REAUTHENTICATE") {
+      setHold("REAUTHENTICATE");
     }
 
     // A conclusive label-pair failure requires both physical identities to be captured
@@ -254,7 +285,12 @@ function ActivePackShipScannerPanel({
     task,
   ]);
 
+  const settledRefusal =
+    !!scanner.decision && scanner.decision.outcome !== "ACCEPTED" && scanner.decision.outcome !== "RECONCILING";
+  const startBlocked = !!disabled || scanInFlight || hold !== null;
+
   const begin = async () => {
+    if (startBlocked) return;
     try {
       await scanner.stop().catch(() => undefined);
       scanner.clearObservation();
@@ -297,6 +333,9 @@ function ActivePackShipScannerPanel({
         <div className="mt-3 rounded-xl bg-tcds-surface p-3 text-xs" aria-live="polite">
           <p className="font-black">{scanner.decision.outcome}</p>
           <p className="mt-1 text-tcds-muted">{scanner.decision.reasonCode}</p>
+          {hold === "REFRESH" ? <p className="mt-1 font-semibold">Refreshing the task before the next scan…</p> : null}
+          {hold === "SUPERVISOR" ? <p className="mt-1 font-semibold">Supervisor review is required before scanning again.</p> : null}
+          {hold === "REAUTHENTICATE" ? <p className="mt-1 font-semibold">Sign in again before scanning.</p> : null}
         </div>
       ) : null}
 
@@ -313,11 +352,11 @@ function ActivePackShipScannerPanel({
         ) : (
           <button
             type="button"
-            disabled={disabled}
+            disabled={startBlocked}
             onClick={() => void begin()}
             className="min-h-12 rounded-xl bg-tcds-black px-4 text-sm font-black text-white disabled:opacity-50"
           >
-            Start / Continue Camera Scan
+            {settledRefusal ? "Scan Again" : "Start / Continue Camera Scan"}
           </button>
         )}
 

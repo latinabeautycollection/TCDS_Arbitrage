@@ -50,7 +50,7 @@ describe("GET /api/v1/packing/tasks/:taskId/packaging-options (V0.2.2)", () => {
     const r = await get(app);
     expect(r.status).toBe(200);
     expect(r.headers["cache-control"]).toBe("no-store");
-    expect(packShipCalls[0].sql).toContain("packship_list_packaging_options_v2");
+    expect(packShipCalls[0].sql).toContain("packship_list_packaging_options_station_v13"); // TCDS F5: 943
     expect(packShipCalls[0].values).toEqual([SID, TASK]);
     expect(r.body.contractVersion).toBe("packship.packaging-options.v1");
     expect(r.body).toMatchObject({ taskId: TASK, taskStatus: "MEASURING", selectable: false,

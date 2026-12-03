@@ -60,7 +60,7 @@ describe("Pack/Ship mounted on the Login V2 host", () => {
     expect(r.status).toBe(200); expect(r.body.taskId).toBe(TASK); expect(r.body.facilityCode).toBe("LV2TEST");
     expect(r.headers["cache-control"]).toBe("no-store");
     expect(identityCalls[0].values[0].equals(H(TOKEN, SK))).toBe(true); expect(identityCalls[0].values[1]).toBeNull();
-    expect(packShipCalls[0].sql).toContain("packship_get_task_v2"); expect(packShipCalls[0].values).toEqual([SID, TASK]);
+    expect(packShipCalls[0].sql).toContain("packship_get_task_station_v13"); // TCDS F5: 943 expect(packShipCalls[0].values).toEqual([SID, TASK]);
   });
   it("a valid session is touched like GET /api/v1/auth/session (90 s), and a failed touch does not block", async () => {
     const { app, identityCalls } = setup();

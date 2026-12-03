@@ -6,6 +6,7 @@ import { PrimaryButton } from '../../components/PrimaryButton';
 import { ScreenCard } from '../../components/ScreenCard';
 import { PackShipApiError, packShipApi } from './services/packShipApi';
 import type { PackShipTask, RateOption } from './types/packShipTypes';
+import type { PackShipDisplayEvidence } from './types/packShipDisplayEvidenceTypes';
 import type { PackShipMessage } from './types/packShipMessages';
 import { resolvePackShipMessage } from './messages/packShipMessageCatalog';
 import { CompletionGateCard } from './components/CompletionGateCard';
@@ -24,6 +25,10 @@ import { isUncertainPackShipError, type PackShipActionOutcome, type PendingPackS
 import { contentsStepGuidance, labelStepGuidance, PAIRABLE_LABEL_STATUSES } from './controls/packShipStepGuidance';
 import type { CapturePolicyAuthority } from '../../lib/scanning/workflow/policy/CapturePolicyAuthority';
 
+/** HF-01: codes meaning the session, claim or access is gone; always surfaced, even from a background re-read. */
+const AUTHORITY_LOSS_CODES = new Set(['SESSION_EXPIRED', 'PACKSHIP_TASK_CLAIMED_BY_OTHER', 'PACKSHIP_CLAIM_REQUIRED',
+  'PACKSHIP_ACTOR_NOT_ALLOWED', 'PACKSHIP_STATION_MISMATCH', 'PACKSHIP_TASK_NOT_FOUND']);
+
 type ToastState = { title: string; detail?: string } | null;
 
 const PACK_SHIP_CAMERA_ENABLED = import.meta.env.VITE_SCANDIT_WORKFLOW_PACK_SHIP === 'true';
@@ -41,6 +46,8 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   const navigate = useNavigate();
   const taskId = params.get('taskId') || '';
   const [task, setTask] = useState<PackShipTask | null>(null);
+  const [displayEvidence,setDisplayEvidence] = useState<PackShipDisplayEvidence|null>(null);
+  const [displayEvidenceError,setDisplayEvidenceError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<PackShipMessage | null>(null);
@@ -52,6 +59,12 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   const [outboundScan, setOutboundScan] = useState('');
   const [online, setOnline] = useState(navigator.onLine);
   const [scannerReconciling, setScannerReconciling] = useState(false);
+  // HF-01: a camera scan is captured / validating / reconciling (wider than scannerReconciling).
+  const [scanActive, setScanActive] = useState(false);
+  // HF-01: authority known to be lost locally; protected actions are disabled at once, before any re-read.
+  const [sessionLost, setSessionLost] = useState(false);
+  // The held-claim expiry whose local countdown has run out (see claimLapsed).
+  const [lapsedClaimAt, setLapsedClaimAt] = useState<string | null>(null);
   const [pendingRetry, setPendingRetry] = useState<PendingPackShipRetry | null>(null);
   const currentTaskId = useRef(taskId);
   const packageInputRef = useRef<HTMLInputElement>(null);
@@ -70,6 +83,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   const showApiError = useCallback((error: unknown) => {
     const apiError = error instanceof PackShipApiError ? error : new PackShipApiError('UNKNOWN_ERROR');
     const resolved = resolvePackShipMessage(apiError.code, apiError.supportReference, apiError.messageOverride, apiError.requestId);
+    if (apiError.code === 'SESSION_EXPIRED') setSessionLost(true);
     setMessage(resolved);
     if (resolved.presentation === 'SHEET') setDetailMessage(resolved);
   }, []);
@@ -84,6 +98,8 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
       const selected = selectPackShipTaskSnapshot(current, incoming, expectedTaskId);
       return selected.accepted ? selected.task : current;
     });
+    // An authoritative answer for this task proves the session is live again.
+    setSessionLost(false);
   }, []);
 
   const load = useCallback(async () => {
@@ -97,6 +113,8 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   useEffect(() => {
     setPendingRetry(null);
     setScannerReconciling(false);
+    setScanActive(false);
+    setSessionLost(false);
     setTask(null);
     setScanValue('');
     setTrackingScan('');
@@ -105,6 +123,73 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     setRefusedEntry(null);
   }, [taskId]);
   useEffect(() => { void load(); }, [load]);
+  // HF-01: background synchronisation, separate from the initial load. It never shows the loading skeleton
+  // (which would unmount the camera) and never clears the banner. A newer read always wins: an older response
+  // is dropped here, and every snapshot still passes the monotonic row-version gate in applyTaskSnapshot.
+  const syncSeq = useRef(0);
+  const deferredSync = useRef(false);
+  const syncGate = useRef({ busy: false, scan: false, reconciling: false, pending: false });
+  syncGate.current = { busy, scan: scanActive, reconciling: scannerReconciling, pending: pendingRetry !== null };
+  const syncTask = useCallback(async (mode: 'background' | 'user' | 'workflow') => {
+    if (!taskId) return;
+    const seq = ++syncSeq.current;
+    try {
+      const incoming = await packShipApi.getTask(taskId);
+      if (seq !== syncSeq.current || currentTaskId.current !== taskId) return;
+      applyTaskSnapshot(incoming);
+      if (mode === 'user') setMessage(null);
+    } catch (error) {
+      if (seq !== syncSeq.current || currentTaskId.current !== taskId) return;
+      const code = error instanceof PackShipApiError ? error.code : 'UNKNOWN_ERROR';
+      // A background read that fails for an ordinary reason keeps the visible refusal/error; loss of
+      // session, claim or access is always shown, because it changes what the operator may do.
+      if (mode !== 'background' || AUTHORITY_LOSS_CODES.has(code)) showApiError(error);
+    }
+  }, [applyTaskSnapshot, showApiError, taskId]);
+  /** Ordinary refresh (foreground, reconnect, claim expiry): deferred while any operation is in flight. */
+  const requestBackgroundSync = useCallback(() => {
+    const g = syncGate.current;
+    if (!navigator.onLine || g.busy || g.scan || g.reconciling || g.pending) { deferredSync.current = true; return; }
+    deferredSync.current = false;
+    void syncTask('background');
+  }, [syncTask]);
+  // The deferred refresh runs as soon as the active operation settles.
+  useEffect(() => {
+    if (deferredSync.current && online && !busy && !scanActive && !scannerReconciling && !pendingRetry) requestBackgroundSync();
+  }, [online, busy, scanActive, scannerReconciling, pendingRetry, requestBackgroundSync]);
+  // Refresh provenance when the authoritative task advances; never fabricate scale evidence.
+  useEffect(() => {
+    if (!taskId || task?.taskId!==taskId) {setDisplayEvidence(null);return;}
+    let active=true;
+    setDisplayEvidence(null);setDisplayEvidenceError(false);
+    void packShipApi.getDisplayEvidence(taskId).then(v=>{
+      if(active && v.taskId===taskId && v.taskRowVersion===task.rowVersion &&
+        v.contractVersion==='packship.display.v1.1')setDisplayEvidence(v);
+    }).catch(()=>{if(active){setDisplayEvidence(null);setDisplayEvidenceError(true);}});
+    return ()=>{active=false;};
+  }, [taskId,task?.rowVersion,task?.taskId]);
+  // Re-read authoritative task state after reconnect, foreground, and claim expiry.
+  useEffect(() => {
+    if (!taskId) return;
+    const refresh = () => { if (document.visibilityState === 'visible') requestBackgroundSync(); };
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', refresh); };
+  }, [taskId, requestBackgroundSync]);
+  // HF-01 item 6: when this session's claim expires, protected actions are disabled at that moment, even if the
+  // re-read has to wait for an in-flight operation. Only a new authoritative snapshot re-enables them.
+  // The server's own `expired` flag always wins. The local countdown is armed only when the expiry is still in the
+  // future by this device's clock, so a phone whose clock runs ahead never locks out a claim the server holds.
+  const heldClaimExpiresAt = task?.claim?.heldBySession ? task.claim.expiresAt : null;
+  useEffect(() => {
+    if (!heldClaimExpiresAt) return;
+    const ms = Date.parse(heldClaimExpiresAt) - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    const id = window.setTimeout(() => { setLapsedClaimAt(heldClaimExpiresAt); requestBackgroundSync(); }, Math.min(ms + 250, 2147483647));
+    return () => window.clearTimeout(id);
+  }, [heldClaimExpiresAt, requestBackgroundSync]);
+  const claimLapsed = !!task?.claim?.heldBySession
+    && (task.claim.expired || (heldClaimExpiresAt !== null && lapsedClaimAt === heldClaimExpiresAt));
   useEffect(() => { if (!toast) return; const id = window.setTimeout(() => setToast(null), 4000); return () => window.clearTimeout(id); }, [toast]);
   // An action's result banner sits at the top of the page. Bring it into view, so a refusal of a
   // button far down the page is seen rather than looking as if nothing happened.
@@ -152,11 +237,15 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     if (pendingRetry) {
       void mutate(pendingRetry.run, pendingRetry.successTitle, pendingRetry.successDetail, true, pendingRetry.onSettled);
     } else {
-      void load();
+      void syncTask('user');
     }
   };
   const selectedRate = useMemo(() => task?.rates.find((r) => r.quoteId === task.selectedQuoteId), [task]);
   const interactionLocked = busy || scannerReconciling;
+  // Claiming stays possible after a claim lapses (that is how it is renewed); every other protected action
+  // waits for the session and claim to be confirmed again by the server.
+  const claimControlLocked = interactionLocked || sessionLost;
+  const protectedLocked = interactionLocked || sessionLost || claimLapsed;
   const outboundConnectivityReady = task
     ? task.readiness.api === 'READY' && task.readiness.postgres === 'READY' && task.readiness.network === 'READY'
     : false;
@@ -167,7 +256,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
 
   const handlePrimary = () => {
     if (!message) return;
-    if (message.code === 'SESSION_EXPIRED') navigate('/login', { state: { returnTo: `/pack-ship?taskId=${taskId}` } });
+    if (message.code === 'SESSION_EXPIRED') navigate('/', { state: { from: `/pack-ship?taskId=${encodeURIComponent(taskId)}` } });
     else if (message.code === 'PACK_EVIDENCE_MISSING') navigate(`/photos?mode=PACKING_EVIDENCE&taskId=${encodeURIComponent(taskId)}`);
     else retryPending();
   };
@@ -181,8 +270,8 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   // Once the source and every item are verified, the box choice below replaces the placeholder.
   const contentsVerified = task.sourceVerified && task.items.every((item) => item.verified);
   // A field is open only while its step can be done; a closed field and its button are inactive.
-  const scanOpen = !contentsVerified;
-  const pairOpen = !!shipmentId && PAIRABLE_LABEL_STATUSES.has(task.carrierLabel.status);
+  const scanOpen = !contentsVerified && task.taskStatus !== 'OUTBOUND_STAGED';
+  const pairOpen = task.taskStatus !== 'OUTBOUND_STAGED' && !!shipmentId && PAIRABLE_LABEL_STATUSES.has(task.carrierLabel.status);
   const staged = task.taskStatus === 'OUTBOUND_STAGED';
   const outboundOpen = !!shipmentId && canStage && outboundConnectivityReady && !staged;
   const scanEntry = scanValue.trim(); const trackingEntry = trackingScan.trim(); const packageEntry = packageScan.trim(); const outboundEntry = outboundScan.trim();
@@ -191,7 +280,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   // and an emptied field turns its Submit inactive). A refused entry stays visible under the field. A timed-out
   // attempt keeps the field until its retry ends. Only the text that was sent is removed, never newer typing.
   const submitScan = () => {
-    if (!scanOpen || !scanEntry || interactionLocked || !online) return;
+    if (!scanOpen || !scanEntry || protectedLocked || !online) return;
     const sent = scanValue; const barcode = scanEntry; const taskIdSnapshot = task.taskId; const rowVersion = task.rowVersion; const sourceVerified = task.sourceVerified;
     const bound = bindPackShipManualOperation((operation) => sourceVerified ? packShipApi.scanItem(taskIdSnapshot, barcode, rowVersion, operation) : packShipApi.scanSource(taskIdSnapshot, barcode, rowVersion, operation));
     setRefusedEntry(null);
@@ -203,7 +292,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     });
   };
   const submitLabelPair = () => {
-    if (!pairOpen || !trackingEntry || !packageEntry || interactionLocked || !online) return;
+    if (!pairOpen || !trackingEntry || !packageEntry || protectedLocked || !online) return;
     const shipment = shipmentId; const sentTracking = trackingScan; const sentPackage = packageScan; const tracking = trackingEntry; const packageBarcode = packageEntry;
     const bound = bindPackShipManualOperation((operation) => packShipApi.verifyLabel(shipment, tracking, packageBarcode, operation));
     setRefusedEntry(null);
@@ -215,7 +304,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     });
   };
   const submitOutbound = () => {
-    if (!outboundOpen || !outboundEntry || interactionLocked || !online) return;
+    if (!outboundOpen || !outboundEntry || protectedLocked || !online) return;
     const shipment = shipmentId; const sent = outboundScan; const location = outboundEntry;
     const bound = bindPackShipManualOperation((operation) => packShipApi.stageOutbound(shipment, location, operation));
     setRefusedEntry(null);
@@ -237,28 +326,30 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     {toast && <PackShipToast title={toast.title} detail={toast.detail} onDismiss={() => setToast(null)}/>} 
     <div aria-live="assertive" className="sr-only">{message?.announce}</div>
     <div className="mx-auto max-w-md space-y-4 p-4 pb-28">
-      {!online && <WorkflowMessageBanner message={resolvePackShipMessage('NETWORK_ERROR', undefined, { title:'Offline — carrier and shipment actions are blocked', explanation:'Downloaded instructions remain visible, but task state and carrier information may be stale.', nextAction:'Reconnect before confirming contents, sealing, purchasing a label, printing, or staging the package.' })} onPrimary={() => void load()} onDetails={() => setDetailMessage(resolvePackShipMessage('NETWORK_ERROR'))}/>} 
+      {!online && <WorkflowMessageBanner message={resolvePackShipMessage('NETWORK_ERROR', undefined, { title:'Offline — carrier and shipment actions are blocked', explanation:'Downloaded instructions remain visible, but task state and carrier information may be stale.', nextAction:'Reconnect before confirming contents, sealing, purchasing a label, printing, or staging the package.' })} onPrimary={() => void syncTask('user')} onDetails={() => setDetailMessage(resolvePackShipMessage('NETWORK_ERROR'))}/>} 
       {banner && <div ref={bannerRef}><WorkflowMessageBanner message={banner} onPrimary={handlePrimary} onSecondary={() => setDetailMessage(banner)} onDetails={() => setDetailMessage(banner)}/></div>} 
 
       <ScreenCard>
-        <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-[.2em] text-tcds-gold">Packing Task</p><h2 className="font-display text-xl font-black text-tcds-ink">{task.taskNumber}</h2><p className="text-sm text-tcds-muted">Order {task.orderNumber} · {task.stationCode}</p></div><button disabled={scannerReconciling} onClick={() => void load()} className="tcds-focus rounded-xl border border-tcds-line p-2 disabled:opacity-50" aria-label="Refresh packing task"><RefreshCw size={18}/></button></div>
+        <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-[.2em] text-tcds-gold">Packing Task</p><h2 className="font-display text-xl font-black text-tcds-ink">{task.taskNumber}</h2><p className="text-sm text-tcds-muted">Order {task.orderNumber} · Station {task.stationCode === 'UNASSIGNED' ? 'Not assigned' : task.stationCode}</p></div><button disabled={busy || scanActive || scannerReconciling} onClick={() => void syncTask('user')} className="tcds-focus rounded-xl border border-tcds-line p-2 disabled:opacity-50" aria-label="Refresh packing task"><RefreshCw size={18}/></button></div>
         <div className="mt-3 grid grid-cols-2 gap-2 text-xs"><Metric label="Employee" value={task.employeeName}/><Metric label="Carrier cutoff" value={task.carrierCutoffAt || 'Not assigned'}/></div>
         <div className="mt-4"><ReadinessGrid readiness={task.readiness}/></div>
       </ScreenCard>
 
       <ProgressRail stage={task.stage}/><IdentityCards task={task}/>
-      <ClaimTaskCard task={task} disabled={interactionLocked || !online} onSubmit={submitControl}/>
+      <ClaimTaskCard task={task} disabled={claimControlLocked || !online} onSubmit={submitControl}/>
+      {claimLapsed && <p role="status" className="rounded-xl bg-red-50 p-3 text-sm font-semibold">Your claim on this task has expired. Actions are paused until the task is claimed again.</p>}
 
       {PACK_SHIP_CAMERA_ENABLED && capturePolicyAuthority ? (
         <Suspense fallback={<ScreenCard><p className="text-sm font-black">Loading governed camera scanner…</p></ScreenCard>}>
           <LazyPackShipScannerPanel
             task={task}
             capturePolicyAuthority={capturePolicyAuthority}
-            disabled={interactionLocked || !online}
+            disabled={protectedLocked || !online}
             onTaskUpdate={applyTaskSnapshot}
-            onRefresh={load}
+            onRefresh={() => syncTask('workflow')}
             onError={showApiError}
             onReconciliationChange={setScannerReconciling}
+            onScanActivityChange={setScanActive}
           />
         </Suspense>
       ) : (
@@ -274,29 +365,29 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
         <GuidanceCard what={contentsGuide.what} why="This proves the correct picked custody and exact serialized contents are at this station." next={contentsGuide.next}/>
         <div className="mt-3 rounded-2xl bg-tcds-black p-4 text-white"><p className="text-xs font-black uppercase tracking-[.16em] text-tcds-gold">Expected contents</p><p className="mt-1 text-3xl font-black">{task.items.filter((i) => i.verified).length} / {task.items.length}</p><p className="mt-2 text-sm text-white/60">Exact TCDS unit identities only. Matching SKU/model substitution is blocked; serial/IMEI/MAC verification remains a separate authoritative check where required.</p></div>
         <div className="mt-3 space-y-2">{task.items.map((item) => <div key={item.itemId} className="rounded-2xl border border-tcds-line p-3"><div className="flex justify-between gap-3"><div><p className="font-black">{item.title}</p><p className="text-xs text-tcds-muted">{item.internalBarcode}{item.serialEnding ? ` · …${item.serialEnding}` : ''}</p></div><span className={`text-xs font-black ${item.verified ? 'text-tcds-green' : 'text-tcds-warning'}`}>{item.verified ? 'VERIFIED' : 'PENDING'}</span></div></div>)}</div>
-        <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); submitScan(); }}><input ref={scanInputRef} aria-label="Scan tote or item barcode" enterKeyHint="go" maxLength={256} autoComplete="off" spellCheck={false} disabled={!scanOpen} value={scanValue} onChange={(e) => { setScanValue(e.target.value); clearRefused('scan'); }} className={`${fieldClass} min-w-0 flex-1`} placeholder={!scanOpen ? 'All contents verified' : task.sourceVerified ? 'Scan exact TCDS item' : 'Scan tote or pack stage'}/><button type="submit" aria-label="Submit scan" disabled={!scanOpen || !scanEntry || interactionLocked || !online} className={`flex items-center rounded-2xl bg-tcds-black px-4 text-white ${submitClass}`}><ArrowRight size={18}/><span className="ml-1 text-sm font-black">Submit</span></button></form>{refusedNote('scan')}<InlineFieldGuidance message={inline('scan')}/>
+        <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); submitScan(); }}><input ref={scanInputRef} aria-label="Scan tote or item barcode" enterKeyHint="go" maxLength={256} autoComplete="off" spellCheck={false} disabled={!scanOpen} value={scanValue} onChange={(e) => { setScanValue(e.target.value); clearRefused('scan'); }} className={`${fieldClass} min-w-0 flex-1`} placeholder={!scanOpen ? 'All contents verified' : task.sourceVerified ? 'Scan exact TCDS item' : 'Scan tote or pack stage'}/><button type="submit" aria-label="Submit scan" disabled={!scanOpen || !scanEntry || protectedLocked || !online} className={`flex items-center rounded-2xl bg-tcds-black px-4 text-white ${submitClass}`}><ArrowRight size={18}/><span className="ml-1 text-sm font-black">Submit</span></button></form>{refusedNote('scan')}<InlineFieldGuidance message={inline('scan')}/>
       </ScreenCard></section>
 
       <section id="stage-packaging"><ScreenCard>
         <h3 className="font-display text-lg font-black">Packaging Recommendation</h3>
         <GuidanceCard what="Use the approved package and protection profile." why="The profile balances damage prevention, dimensional weight, battery rules, and shipping cost." next="Create and measure the sealed TCDS package."/>
         {task.packaging ? <div className="mt-3 rounded-2xl border border-tcds-gold/30 bg-tcds-gold/10 p-4"><div className="flex items-center gap-2"><Box className="text-tcds-goldDeep"/><p className="font-black">{task.packaging.packageCode}</p><span className="ml-auto text-xs font-black">{Math.round(task.packaging.confidence * 100)}%</span></div><p className="mt-2 text-sm font-semibold">{task.packaging.description}</p><ul className="mt-2 space-y-1 text-sm text-tcds-muted">{task.packaging.protection.map((x) => <li key={x}>✓ {x}</li>)}</ul></div> : !contentsVerified && <p className="mt-2 text-sm text-tcds-muted">Recommendation will load after contents are verified.</p>}
-        <PackagingSelector task={task} disabled={interactionLocked || !online} onSubmit={submitControl}/>
+        <PackagingSelector task={task} disabled={protectedLocked || !online} onSubmit={submitControl}/>
       </ScreenCard></section>
 
       <section id="stage-measurements"><ScreenCard>
         <h3 className="font-display text-lg font-black">Package Measurement</h3>
         <GuidanceCard what="Place the completed package on the scale and confirm all three dimensions." why="Measured values control service availability, protection rules, and dimensional shipping cost." next="Capture packing evidence and seal the package."/>
         <div className="mt-3 grid grid-cols-2 gap-2"><Metric icon={<Scale size={18}/>} label="Weight" value={task.measurement.weightLb ? `${task.measurement.weightLb} lb` : 'Pending'}/><Metric icon={<PackageCheck size={18}/>} label="Dimensions" value={task.measurement.lengthIn ? `${task.measurement.lengthIn}×${task.measurement.widthIn}×${task.measurement.heightIn} in` : 'Pending'}/></div>
-        <p className="mt-3 text-xs font-semibold text-tcds-muted">Source: {task.measurement.source} · Stable reading: {task.measurement.stable ? 'Yes' : 'No'}</p><InlineFieldGuidance message={inline('weight') || inline('length') || inline('width') || inline('height')}/>
-        <MeasurementForm task={task} disabled={interactionLocked || !online} onSubmit={submitControl}/>
+        <p className="mt-3 text-xs font-semibold text-tcds-muted">Source: {displayEvidenceError ? 'EVIDENCE_UNAVAILABLE' : (displayEvidence?.measurement.source ?? 'UNKNOWN')} · Stable scale reading: {displayEvidence?.measurement.stable ? 'Yes' : 'No'}</p><InlineFieldGuidance message={inline('weight') || inline('length') || inline('width') || inline('height')}/>
+        <MeasurementForm task={task} disabled={protectedLocked || !online} onSubmit={submitControl}/>
       </ScreenCard></section>
 
       <section id="stage-evidence"><ScreenCard>
         <h3 className="font-display text-lg font-black">Packing Evidence</h3><GuidanceCard what="Capture every required artifact before sealing." why="Evidence protects TCDS in carrier, customer, return, and fraud disputes." next="The system validates hashes and image quality before shipping authorization."/>
         <div className="mt-3 grid grid-cols-4 gap-2 text-center"><Metric label="Required" value={String(task.evidence.required)}/><Metric label="Accepted" value={String(task.evidence.accepted)}/><Metric label="Pending" value={String(task.evidence.pending)}/><Metric label="Rejected" value={String(task.evidence.rejected)}/></div>
         <button onClick={() => navigate(`/photos?mode=PACKING_EVIDENCE&taskId=${encodeURIComponent(task.taskId)}`)} className="mt-3 flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border border-tcds-line bg-white font-black"><Camera size={18}/> Capture Packing Evidence</button>
-        <SealPackageCard task={task} disabled={interactionLocked || !online} onSubmit={submitControl}/>
+        <SealPackageCard task={task} disabled={protectedLocked || !online} onSubmit={submitControl}/>
       </ScreenCard></section>
 
       <section id="stage-address"><ScreenCard>
@@ -305,20 +396,21 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
         <div className="mt-2 rounded-2xl bg-tcds-surface p-3"><p className="text-xs font-black uppercase tracking-[.14em] text-tcds-muted">Protection policy</p><p className="mt-1 font-black">${task.protection.declaredValue.toFixed(2)} · {task.protection.routing}</p><p className="mt-1 text-sm text-tcds-muted">Insurance {task.protection.insuranceRequired ? 'required' : 'not required'} · Signature {task.protection.signatureRequired ? 'required' : 'not required'}</p></div><InlineFieldGuidance message={inline('address')}/>
       </ScreenCard></section>
 
-      <section id="stage-rates"><ScreenCard><h3 className="font-display text-lg font-black">Carrier Options</h3><GuidanceCard what="Select the approved service recommended by Domain 3." why="The ranking considers cost, delivery confidence, loss risk, insurance, signature, and profit impact." next="Authorize one idempotent carrier-label purchase."/><div className="mt-3 space-y-2">{task.rates.length ? task.rates.map((rate) => <RateCard key={rate.quoteId} rate={rate} selected={rate.quoteId === task.selectedQuoteId} disabled={interactionLocked || !online} onSelect={() => void mutate(() => packShipApi.selectRate(shipmentId, rate.quoteId), 'Carrier service selected', `${rate.carrier} ${rate.service}`)}/>) : <p className="text-sm text-tcds-muted">Rates appear after packing, measurements, address validation, and risk evaluation pass.</p>}</div><InlineFieldGuidance message={inline('rate')}/></ScreenCard></section>
+      <section id="stage-rates"><ScreenCard><h3 className="font-display text-lg font-black">Carrier Options</h3><GuidanceCard what="Select the approved service recommended by Domain 3." why="The ranking considers cost, delivery confidence, loss risk, insurance, signature, and profit impact." next="Authorize one idempotent carrier-label purchase."/><div className="mt-3 space-y-2">{task.rates.length ? task.rates.map((rate) => <RateCard key={rate.quoteId} rate={rate} selected={rate.quoteId === task.selectedQuoteId} disabled={protectedLocked || !online} onSelect={() => void mutate(() => packShipApi.selectRate(shipmentId, rate.quoteId), 'Carrier service selected', `${rate.carrier} ${rate.service}`)}/>) : <p className="text-sm text-tcds-muted">Rates appear after packing, measurements, address validation, and risk evaluation pass.</p>}</div><InlineFieldGuidance message={inline('rate')}/></ScreenCard></section>
 
-      <ScreenCard><h3 className="font-display text-lg font-black">Shipping Authorization</h3><p className="mt-1 text-sm text-tcds-muted">External carrier calls occur outside the packing transaction and remain idempotent.</p><div className="mt-3 grid grid-cols-2 gap-2"><Action label="Validate Address" disabled={!shipmentId || interactionLocked || !online} onClick={() => void mutate(() => packShipApi.validateAddress(shipmentId), 'Address validation completed')}/><Action label="Evaluate Risk" disabled={!shipmentId || interactionLocked || !online} onClick={() => void mutate(() => packShipApi.evaluateRisk(shipmentId), 'Shipping risk evaluated')}/><Action label="Retrieve Rates" disabled={!shipmentId || interactionLocked || !online} onClick={() => void mutate(() => packShipApi.getRates(shipmentId), 'Rate options refreshed')}/><Action label="Purchase Label" disabled={!shipmentId || !task.selectedQuoteId || interactionLocked || !online} onClick={() => { const shipment = shipmentId; const bound = bindPackShipManualOperation((operation) => packShipApi.purchaseLabel(shipment, operation)); void mutate(bound.run, 'Carrier label purchased', 'Print and scan-verify the existing label before outbound staging.', true); }}/></div></ScreenCard>
+      <ScreenCard><h3 className="font-display text-lg font-black">Shipping Authorization</h3><p className="mt-1 text-sm text-tcds-muted">External carrier calls occur outside the packing transaction and remain idempotent.</p><div className="mt-3 grid grid-cols-2 gap-2"><Action label="Validate Address" disabled={!shipmentId || protectedLocked || !online} onClick={() => void mutate(() => packShipApi.validateAddress(shipmentId), 'Address validation completed')}/><Action label="Evaluate Risk" disabled={!shipmentId || protectedLocked || !online} onClick={() => void mutate(() => packShipApi.evaluateRisk(shipmentId), 'Shipping risk evaluated')}/><Action label="Retrieve Rates" disabled={!shipmentId || protectedLocked || !online} onClick={() => void mutate(() => packShipApi.getRates(shipmentId), 'Rate options refreshed')}/><Action label="Purchase Label" disabled={!shipmentId || !task.selectedQuoteId || protectedLocked || !online} onClick={() => { const shipment = shipmentId; const bound = bindPackShipManualOperation((operation) => packShipApi.purchaseLabel(shipment, operation)); void mutate(bound.run, 'Carrier label purchased', 'Print and scan-verify the existing label before outbound staging.', true); }}/></div></ScreenCard>
 
       <section id="stage-label"><ScreenCard>
-        <h3 className="font-display text-lg font-black">Carrier Label & Outbound</h3><GuidanceCard what={labelGuide.what} why="The package barcode proves the carton; the tracking barcode proves the carrier shipment." next={labelGuide.next}/>
+        <h3 className="font-display text-lg font-black">Carrier Label & Outbound</h3>
+        <p className="mt-2 text-sm text-tcds-muted">Tracking: {displayEvidence?.trackingNumber ?? 'Not available from authoritative evidence'}</p><GuidanceCard what={labelGuide.what} why="The package barcode proves the carton; the tracking barcode proves the carrier shipment." next={labelGuide.next}/>
         <div className="mt-3 rounded-2xl bg-tcds-black p-4 text-white"><div className="flex items-center gap-2"><Truck className="text-tcds-gold"/><p className="font-black">{task.carrierLabel.status}</p></div><p className="mt-2 text-sm text-white/60">{task.carrierLabel.trackingNumber || 'Tracking is created only after an idempotent label purchase.'}</p></div>
         {selectedRate && <p className="mt-3 text-sm font-semibold">Selected: {selectedRate.carrier} {selectedRate.service} · {selectedRate.currency} {selectedRate.totalCost.toFixed(2)}</p>}
-        <button disabled={!shipmentId || task.carrierLabel.status !== 'LABEL_PURCHASED' || interactionLocked || !online} onClick={() => { const shipment = shipmentId; const bound = bindPackShipManualOperation((operation) => packShipApi.printLabel(shipment, operation)); void mutate(bound.run, 'Label print queued', 'Use the existing purchased label; do not repurchase it.', true); }} className="mt-3 min-h-14 w-full rounded-2xl border border-tcds-line bg-white font-black disabled:cursor-not-allowed disabled:opacity-50">Print through Device Gateway</button>
-        <form className="mt-3 space-y-2" onSubmit={(e) => { e.preventDefault(); submitLabelPair(); }}><input aria-label="Carrier tracking barcode" enterKeyHint="next" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); packageInputRef.current?.focus(); } }} maxLength={256} autoComplete="off" spellCheck={false} disabled={!pairOpen} value={trackingScan} onChange={(e) => { setTrackingScan(e.target.value); clearRefused('pair'); }} className={`${fieldClass} w-full`} placeholder={task.carrierLabel.status === 'SCAN_VERIFIED' ? 'Tracking verified' : 'Scan carrier tracking barcode'}/><InlineFieldGuidance message={inline('tracking')}/><input ref={packageInputRef} aria-label="TCDS package barcode" enterKeyHint="go" maxLength={256} autoComplete="off" spellCheck={false} disabled={!pairOpen} value={packageScan} onChange={(e) => { setPackageScan(e.target.value); clearRefused('pair'); }} className={`${fieldClass} w-full`} placeholder={task.carrierLabel.status === 'SCAN_VERIFIED' ? 'Package verified' : 'Scan TCDS package barcode'}/><InlineFieldGuidance message={inline('package')}/>{refusedNote('pair')}<button type="submit" disabled={!pairOpen || !trackingEntry || !packageEntry || interactionLocked || !online} className={`min-h-14 w-full rounded-2xl bg-tcds-black font-black text-white ${submitClass}`}>Verify Package ↔ Tracking Link</button></form>
+        <button disabled={!shipmentId || task.carrierLabel.status !== 'LABEL_PURCHASED' || protectedLocked || !online} onClick={() => { const shipment = shipmentId; const bound = bindPackShipManualOperation((operation) => packShipApi.printLabel(shipment, operation)); void mutate(bound.run, 'Label print queued', 'Use the existing purchased label; do not repurchase it.', true); }} className="mt-3 min-h-14 w-full rounded-2xl border border-tcds-line bg-white font-black disabled:cursor-not-allowed disabled:opacity-50">Print through Device Gateway</button>
+        <form className="mt-3 space-y-2" onSubmit={(e) => { e.preventDefault(); submitLabelPair(); }}><input aria-label="Carrier tracking barcode" enterKeyHint="next" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); packageInputRef.current?.focus(); } }} maxLength={256} autoComplete="off" spellCheck={false} disabled={!pairOpen} value={trackingScan} onChange={(e) => { setTrackingScan(e.target.value); clearRefused('pair'); }} className={`${fieldClass} w-full`} placeholder={task.carrierLabel.status === 'SCAN_VERIFIED' ? 'Tracking verified' : 'Scan carrier tracking barcode'}/><InlineFieldGuidance message={inline('tracking')}/><input ref={packageInputRef} aria-label="TCDS package barcode" enterKeyHint="go" maxLength={256} autoComplete="off" spellCheck={false} disabled={!pairOpen} value={packageScan} onChange={(e) => { setPackageScan(e.target.value); clearRefused('pair'); }} className={`${fieldClass} w-full`} placeholder={task.carrierLabel.status === 'SCAN_VERIFIED' ? 'Package verified' : 'Scan TCDS package barcode'}/><InlineFieldGuidance message={inline('package')}/>{refusedNote('pair')}<button type="submit" disabled={!pairOpen || !trackingEntry || !packageEntry || protectedLocked || !online} className={`min-h-14 w-full rounded-2xl bg-tcds-black font-black text-white ${submitClass}`}>Verify Package ↔ Tracking Link</button></form>
       </ScreenCard></section>
 
       <section id="stage-outbound"><ScreenCard><h3 className="font-display text-lg font-black">Authoritative Completion Gate</h3><p className="mt-1 text-sm text-tcds-muted">Tap a failed gate to jump to the stage that needs attention.</p><div className="mt-3"><CompletionGateCard gates={task.completionGates} onGateSelect={(gate) => { const map: Record<string,string> = { CONTENTS:'stage-contents', PACKAGING:'stage-packaging', MEASUREMENTS:'stage-measurements', EVIDENCE:'stage-evidence', ADDRESS:'stage-address', RATES:'stage-rates', LABEL:'stage-label', OUTBOUND:'stage-outbound' }; document.getElementById(map[gate.stage || ''] || 'stage-outbound')?.scrollIntoView({ behavior:'smooth', block:'start' }); }}/></div></ScreenCard>
-        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); submitOutbound(); }}><input aria-label="Outbound staging location" enterKeyHint="go" maxLength={256} autoComplete="off" spellCheck={false} disabled={!outboundOpen} value={outboundScan} onChange={(e) => { setOutboundScan(e.target.value); clearRefused('outbound'); }} className={`${fieldClass} w-full`} placeholder={staged ? 'Package staged' : outboundOpen ? 'Scan outbound staging location' : 'Opens after the package and tracking are verified'}/>{refusedNote('outbound')}<InlineFieldGuidance message={inline('outbound')}/><PrimaryButton type="submit" disabled={!outboundOpen || !outboundEntry || interactionLocked || !online}>Stage Package for Carrier Handoff</PrimaryButton><p className="text-center text-xs font-semibold text-tcds-muted">The item becomes SHIPPED only after carrier acceptance—not when the label is printed.</p></form>
+        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); submitOutbound(); }}><input aria-label="Outbound staging location" enterKeyHint="go" maxLength={256} autoComplete="off" spellCheck={false} disabled={!outboundOpen} value={outboundScan} onChange={(e) => { setOutboundScan(e.target.value); clearRefused('outbound'); }} className={`${fieldClass} w-full`} placeholder={staged ? 'Package staged' : outboundOpen ? 'Scan outbound staging location' : 'Opens after the package and tracking are verified'}/>{refusedNote('outbound')}<InlineFieldGuidance message={inline('outbound')}/><PrimaryButton type="submit" disabled={!outboundOpen || !outboundEntry || protectedLocked || !online}>Stage Package for Carrier Handoff</PrimaryButton><p className="text-center text-xs font-semibold text-tcds-muted">The item becomes SHIPPED only after carrier acceptance—not when the label is printed.</p></form>
       </section>
     </div>
     <MessageDetailSheet message={detailMessage} onClose={() => setDetailMessage(null)} onPrimary={() => { setDetailMessage(null); handlePrimary(); }} onSecondary={() => setDetailMessage(null)}/>

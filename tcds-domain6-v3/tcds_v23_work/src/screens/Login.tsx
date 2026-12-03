@@ -27,7 +27,9 @@ export function Login() {
   const [enrolling, setEnrolling] = useState(false);
   const passwordSignIn = useRef(false);
 
-  const redirectTo = (location.state as { from?: string } | null)?.from ?? '/dashboard';
+  const requestedReturn = (location.state as { from?: string } | null)?.from ?? '/dashboard';
+  const redirectTo = /^\/(?:dashboard|pack-ship|receive|photos|verify|storage|inventory|pick|returns|settings)(?:\?[^#]*)?$/.test(requestedReturn)
+    ? requestedReturn : '/dashboard';
   const signingIn = state === 'authenticating' || state === 'device-proof';
   const busy = signingIn || state === 'bootstrapping';
   const deviceReady = bootstrap?.deviceEnrolled === true;

@@ -11,7 +11,7 @@ export function ProtectedRoute({ children, permission }: { children: ReactNode; 
     return <div className="flex min-h-[60vh] items-center justify-center" role="status" aria-live="polite"><div className="skeleton h-14 w-56 rounded-2xl" /></div>;
   }
 
-  if (!session.authenticated) return <Navigate to="/" replace state={{ from: location.pathname }} />;
+  if (!session.authenticated) return <Navigate to="/" replace state={{ from: location.pathname + location.search }} />;
   if (session.context?.restrictedSession && location.pathname !== '/auth/restricted') return <Navigate to="/auth/restricted" replace />;
   if (permission && !hasPermission(session.context, permission)) return <Navigate to="/dashboard" replace state={{ deniedPermission: permission }} />;
 
