@@ -9,6 +9,7 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { authApi, AuthApiError, inCeremony } from '../services/authApi';
+import { passkeyEnrollmentError } from '../security/passkeyEnrollmentError';
 import { deviceCredentialStore } from '../storage/deviceCredentialStore';
 import { signDeviceNonce } from '../security/deviceProof';
 import { authenticateWithPasskey, platformAuthenticatorAvailable, registerPasskey } from '../security/webauthnBrowser';
@@ -204,10 +205,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
       }));
     } catch (e) {
-      const x = e instanceof AuthApiError
-        ? e
-        : new AuthApiError(409, { error: { code: 'PASSKEY_ENROLLMENT_FAILED', message: 'Passkey enrollment could not be completed.' } });
-      setError(x);
+      const x = passkeyEnrollmentError(e);
+      // A passkey already on this phone is not an error: the screen explains it and moves on.
+      if (x.code !== 'PASSKEY_ALREADY_ON_DEVICE') setError(x);
       throw x;
     }
   }, [profile]);

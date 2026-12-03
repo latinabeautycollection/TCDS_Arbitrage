@@ -7,6 +7,7 @@ const catalog: Record<string, string> = {
   AUTH_NETWORK_ERROR: 'The secure login service is unavailable. Check the network connection.',
   AUTH_TIMEOUT: 'The authentication service timed out. Try again.',
   PASSKEY_CANCELLED: 'Face ID or passkey verification was cancelled or could not be completed.',
+  PASSKEY_ALREADY_ON_DEVICE: 'Face ID is already set up for your account on this phone. Next time, tap Continue with Face ID / Passkey.',
   PASSKEY_ENROLLMENT_FAILED: 'Passkey enrollment could not be completed. Try again or contact a warehouse administrator.',
   PASSKEY_VERIFICATION_FAILED: 'The passkey could not be verified. Try again or use your password.',
   RESTRICTED_SESSION: 'Your password must be changed before warehouse operations can continue.',

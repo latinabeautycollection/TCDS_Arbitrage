@@ -8,6 +8,7 @@ import { brand } from '../config/brand';
 import { AuthReadinessCard } from '../features/auth/components/AuthReadinessCard';
 import { LoginErrorBanner } from '../features/auth/components/LoginErrorBanner';
 import { useAuth } from '../features/auth/context/AuthContext';
+import { AuthApiError } from '../features/auth/services/authApi';
 
 // Face ID offer: remembered per user on this device ('on' = enrolled here, 'skip' = declined).
 const faceIdKey = (userId: string) => `tcds.faceid.${userId}`;
@@ -25,6 +26,8 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
+  // The phone already holds this account's passkey (it was set up here before): say so instead of showing an error.
+  const [faceIdAlreadyOn, setFaceIdAlreadyOn] = useState(false);
   const passwordSignIn = useRef(false);
 
   const requestedReturn = (location.state as { from?: string } | null)?.from ?? '/dashboard';
@@ -54,8 +57,17 @@ export function Login() {
       await enrollPasskey(`${brand.product} on this device`);
       rememberFaceId(faceIdUser, 'on');
       navigate(redirectTo, { replace: true });
-    } catch { /* rendered by context; the user can retry or skip */ }
+    } catch (e) {
+      if (e instanceof AuthApiError && e.code === 'PASSKEY_ALREADY_ON_DEVICE') setFaceIdAlreadyOn(true);
+      /* anything else is rendered by context; the user can retry or skip */
+    }
     finally { setEnrolling(false); }
+  }
+
+  function continueWithExistingFaceId() {
+    clearError();
+    rememberFaceId(faceIdUser, 'on');
+    navigate(redirectTo, { replace: true });
   }
 
   function skipFaceId() {
@@ -79,6 +91,13 @@ export function Login() {
               <ScanFace className="mt-1 shrink-0 text-tcds-gold" size={22} />
               <p>Face ID stays on this phone. Your face is never sent to TCDS. You can still sign in with your password at any time.</p>
             </div>
+            {faceIdAlreadyOn ? (
+            <div className="mt-5 space-y-3" role="status">
+              <p className="font-black text-tcds-ink">Face ID is already set up for your account on this phone.</p>
+              <p className="text-sm font-semibold text-tcds-muted">Nothing else to do. Next time, tap <span className="font-black">Continue with Face ID / Passkey</span> on the sign-in screen.</p>
+              <PrimaryButton type="button" onClick={continueWithExistingFaceId}>Continue</PrimaryButton>
+            </div>
+            ) : (
             <div className="mt-5 space-y-2">
               <PrimaryButton type="button" onClick={() => void turnOnFaceId()} loading={enrolling} disabled={enrolling || !isOnline}>
                 {enrolling ? 'Setting Up Face ID…' : 'Turn On Face ID'}
@@ -87,6 +106,7 @@ export function Login() {
                 Not now
               </button>
             </div>
+            )}
           </ScreenCard>
         </div>
       </div>
