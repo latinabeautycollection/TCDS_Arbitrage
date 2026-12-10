@@ -78,6 +78,7 @@ export function DeviceSetupPage() {
     setExisting(null); setPublicKey(null);
   }
 
+  // G6-HF04: editable text is at least 16px (text-base) so iOS does not zoom the page on focus and scroll it sideways.
   return (
     <main className="mx-auto w-full min-w-0 max-w-lg space-y-5 overflow-x-hidden p-4 sm:p-5">
       <h1 className="text-2xl font-semibold">Set up this device</h1>
@@ -85,7 +86,7 @@ export function DeviceSetupPage() {
         <section className="space-y-3 rounded-xl border p-4">
           <p>This device is set up and can be used to sign in.</p>
           <p className="break-all text-sm text-gray-500">Device {existing.deviceId}</p>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <Link className="rounded-lg bg-black px-4 py-2 text-white" to="/">Go to sign in</Link>
             <button className="rounded-lg border px-4 py-2" onClick={reset}>Reset device</button>
           </div>
@@ -99,7 +100,7 @@ export function DeviceSetupPage() {
             {publicKey && (
               <>
                 <p className="text-sm">Send this public key to your administrator to register the device:</p>
-                <textarea readOnly className="h-28 min-w-0 w-full max-w-full rounded border p-2 font-mono text-xs" value={publicKey} onFocus={e => e.currentTarget.select()} />
+                <textarea readOnly aria-label="Device public key" className="h-36 min-w-0 w-full max-w-full break-all rounded border p-2 font-mono text-base" value={publicKey} onFocus={e => e.currentTarget.select()} />
                 <button className="rounded-lg border px-4 py-2" onClick={() => navigator.clipboard?.writeText(publicKey)}>Copy public key</button>
               </>
             )}
@@ -110,7 +111,7 @@ export function DeviceSetupPage() {
               {(['deviceId', 'credentialId', 'facilityId', 'stationId'] as const).map(k => (
                 <label key={k} className="block text-sm">
                   {k === 'stationId' ? 'Station id (optional)' : k.replace(/Id$/, ' id').replace(/^./, c => c.toUpperCase())}
-                  <input className="mt-1 min-w-0 w-full max-w-full rounded border p-2 font-mono text-xs" value={form[k]} autoCapitalize="none" autoCorrect="off"
+                  <input className="mt-1 min-w-0 w-full max-w-full rounded border p-2 font-mono text-base" value={form[k]} autoCapitalize="none" autoCorrect="off" spellCheck={false}
                          onChange={e => setForm({ ...form, [k]: e.target.value })} />
                 </label>
               ))}

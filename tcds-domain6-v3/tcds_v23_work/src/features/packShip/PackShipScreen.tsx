@@ -23,6 +23,8 @@ import { bindPackShipManualOperation } from './scanning/packShipManualOperation'
 import { selectPackShipTaskSnapshot } from './scanning/packShipTaskSnapshot';
 import { isUncertainPackShipError, type PackShipActionOutcome, type PendingPackShipRetry } from './scanning/packShipRetry';
 import { contentsStepGuidance, labelStepGuidance, PAIRABLE_LABEL_STATUSES } from './controls/packShipStepGuidance';
+import { pairRefusalGuidance, rememberPackShipRefusal, type LastPackShipRefusal } from './messages/packShipRefusalMemory';
+import { LastRefusalCard } from './components/LastRefusalCard';
 import type { CapturePolicyAuthority } from '../../lib/scanning/workflow/policy/CapturePolicyAuthority';
 
 /** HF-01: codes meaning the session, claim or access is gone; always surfaced, even from a background re-read. */
@@ -71,6 +73,8 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   const scanInputRef = useRef<HTMLInputElement>(null);
   // The last entry the server refused, shown under its field once the field is cleared for the next scan.
   const [refusedEntry, setRefusedEntry] = useState<{ field: 'scan' | 'pair' | 'outbound'; text: string } | null>(null);
+  // G6-HF03: the last business refusal, kept apart from `message` (which network warnings and re-reads reuse).
+  const [lastRefusal, setLastRefusal] = useState<LastPackShipRefusal | null>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
   currentTaskId.current = taskId;
 
@@ -85,6 +89,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     const resolved = resolvePackShipMessage(apiError.code, apiError.supportReference, apiError.messageOverride, apiError.requestId);
     if (apiError.code === 'SESSION_EXPIRED') setSessionLost(true);
     setMessage(resolved);
+    setLastRefusal((previous) => rememberPackShipRefusal(previous, currentTaskId.current, resolved));
     if (resolved.presentation === 'SHEET') setDetailMessage(resolved);
   }, []);
 
@@ -121,6 +126,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     setPackageScan('');
     setOutboundScan('');
     setRefusedEntry(null);
+    setLastRefusal(null);
   }, [taskId]);
   useEffect(() => { void load(); }, [load]);
   // HF-01: background synchronisation, separate from the initial load. It never shows the loading skeleton
@@ -209,6 +215,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     try {
       applyTaskSnapshot(await operation());
       setPendingRetry(null);
+      setLastRefusal(null); // a later accepted action supersedes the refusal
       setToast({ title: successTitle, detail: successDetail });
       outcome = 'ok';
     }
@@ -252,7 +259,14 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   const canStage = task?.carrierLabel.status === 'SCAN_VERIFIED' && task.completionGates.every((g) => !g.blocking || g.state === 'PASS');
   const shipmentId = task?.shipmentId || '';
   const inline = (field: PackShipMessage['field']) => message?.presentation === 'INLINE' && message.field === field ? message : null;
-  const banner = message?.presentation === 'BANNER' ? message : task?.operationalMessages?.find((m) => m.presentation === 'BANNER' && m.blocking) || null;
+  const rawBanner = message?.presentation === 'BANNER' ? message : task?.operationalMessages?.find((m) => m.presentation === 'BANNER' && m.blocking) || null;
+  const banner = rawBanner ? pairRefusalGuidance(rawBanner, task?.carrierLabel.status) : null;
+  // Shown once the refusal is no longer the screen's current message, e.g. after an offline warning or a reconnect re-read.
+  const shownLastRefusal = lastRefusal && lastRefusal.taskId === taskId && message !== lastRefusal.message
+    ? { ...lastRefusal, message: pairRefusalGuidance(lastRefusal.message, task?.carrierLabel.status) } : null;
+
+  // The panel reports only accepted scans here; an accepted scan supersedes the last refusal.
+  const acceptScannerSnapshot = useCallback((next: PackShipTask) => { applyTaskSnapshot(next); setLastRefusal(null); }, [applyTaskSnapshot]);
 
   const handlePrimary = () => {
     if (!message) return;
@@ -328,6 +342,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
     <div className="mx-auto max-w-md space-y-4 p-4 pb-28">
       {!online && <WorkflowMessageBanner message={resolvePackShipMessage('NETWORK_ERROR', undefined, { title:'Offline — carrier and shipment actions are blocked', explanation:'Downloaded instructions remain visible, but task state and carrier information may be stale.', nextAction:'Reconnect before confirming contents, sealing, purchasing a label, printing, or staging the package.' })} onPrimary={() => void syncTask('user')} onDetails={() => setDetailMessage(resolvePackShipMessage('NETWORK_ERROR'))}/>} 
       {banner && <div ref={bannerRef}><WorkflowMessageBanner message={banner} onPrimary={handlePrimary} onSecondary={() => setDetailMessage(banner)} onDetails={() => setDetailMessage(banner)}/></div>} 
+      {shownLastRefusal && <LastRefusalCard refusal={shownLastRefusal} onDismiss={() => setLastRefusal(null)}/>}
 
       <ScreenCard>
         <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-[.2em] text-tcds-gold">Packing Task</p><h2 className="font-display text-xl font-black text-tcds-ink">{task.taskNumber}</h2><p className="text-sm text-tcds-muted">Order {task.orderNumber} · Station {task.stationCode === 'UNASSIGNED' ? 'Not assigned' : task.stationCode}</p></div><button disabled={busy || scanActive || scannerReconciling} onClick={() => void syncTask('user')} className="tcds-focus rounded-xl border border-tcds-line p-2 disabled:opacity-50" aria-label="Refresh packing task"><RefreshCw size={18}/></button></div>
@@ -345,7 +360,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
             task={task}
             capturePolicyAuthority={capturePolicyAuthority}
             disabled={protectedLocked || !online}
-            onTaskUpdate={applyTaskSnapshot}
+            onTaskUpdate={acceptScannerSnapshot}
             onRefresh={() => syncTask('workflow')}
             onError={showApiError}
             onReconciliationChange={setScannerReconciling}

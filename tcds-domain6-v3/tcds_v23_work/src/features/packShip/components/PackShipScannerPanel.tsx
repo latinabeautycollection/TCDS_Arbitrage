@@ -31,6 +31,12 @@ export interface PackShipScannerPanelProps {
   onScanActivityChange?: (active: boolean) => void;
 }
 
+/**
+ * G6-HF01: the first physical tracking scan is only half of the label pair. Nothing is verified until the backend
+ * links it to the scanned package, so it must never read as "accepted" or "verified".
+ */
+export const PROVISIONAL_TRACKING_TEXT = "Tracking scanned — not yet verified";
+
 /** HF-02: what must happen before the operator may scan again after a settled, unsuccessful decision. */
 type ScanHold = null | "REFRESH" | "SUPERVISOR" | "REAUTHENTICATE";
 
@@ -317,8 +323,8 @@ function ActivePackShipScannerPanel({
           <p className="mt-1 text-xs text-tcds-muted">{plan.step}</p>
         </div>
         {pendingTracking ? (
-          <span className="rounded-full bg-tcds-surface px-3 py-1 text-[10px] font-black uppercase tracking-[.12em]">
-            Tracking captured
+          <span role="status" className="rounded-full bg-tcds-surface px-3 py-1 text-xs font-black">
+            {PROVISIONAL_TRACKING_TEXT}
           </span>
         ) : null}
       </div>
@@ -331,7 +337,9 @@ function ActivePackShipScannerPanel({
 
       {scanner.decision ? (
         <div className="mt-3 rounded-xl bg-tcds-surface p-3 text-xs" aria-live="polite">
-          <p className="font-black">{scanner.decision.outcome}</p>
+          <p className="font-black">
+            {scanner.decision.reasonCode === "TRACKING_SCAN_CAPTURED" ? PROVISIONAL_TRACKING_TEXT : scanner.decision.outcome}
+          </p>
           <p className="mt-1 text-tcds-muted">{scanner.decision.reasonCode}</p>
           {hold === "REFRESH" ? <p className="mt-1 font-semibold">Refreshing the task before the next scan…</p> : null}
           {hold === "SUPERVISOR" ? <p className="mt-1 font-semibold">Supervisor review is required before scanning again.</p> : null}
