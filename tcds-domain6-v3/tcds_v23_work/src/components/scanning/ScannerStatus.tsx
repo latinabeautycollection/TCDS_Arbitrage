@@ -7,14 +7,15 @@ export function ScannerStatus({
 }: {
   status: BarcodeCaptureStatus;
 }) {
+  // G6-CAM04: solid tones, so the card is readable on the light Pack/Ship panel as well as on dark screens.
   const tone =
     status.phase === "CAPTURING" ||
     status.phase === "READY"
-      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-100"
+      ? "border-emerald-700 bg-emerald-800 text-white"
       : status.phase.includes("ERROR") ||
           status.phase === "BLOCKED" ||
           status.phase === "PERMISSION_DENIED"
-        ? "border-rose-500/30 bg-rose-500/10 text-rose-100"
+        ? "border-rose-700 bg-rose-800 text-white"
         : "border-slate-700 bg-slate-800/70 text-slate-200";
 
   return (

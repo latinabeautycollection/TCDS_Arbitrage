@@ -294,6 +294,9 @@ function ActivePackShipScannerPanel({
   const settledRefusal =
     !!scanner.decision && scanner.decision.outcome !== "ACCEPTED" && scanner.decision.outcome !== "RECONCILING";
   const startBlocked = !!disabled || scanInFlight || hold !== null;
+  // G6-CAM02: while the camera is starting or capturing, Stop Camera is the only camera control.
+  // Start stays for every settled phase (paused after a scan or a background, stopped, failed).
+  const cameraRunning = CAMERA_RUNNING_PHASES.has(scanner.status.phase);
 
   const begin = async () => {
     if (startBlocked) return;
@@ -357,7 +360,7 @@ function ActivePackShipScannerPanel({
           >
             Reconcile Same Scan
           </button>
-        ) : (
+        ) : cameraRunning ? null : (
           <button
             type="button"
             disabled={startBlocked}
@@ -386,6 +389,14 @@ function ActivePackShipScannerPanel({
   );
 }
 
+export const CAMERA_RUNNING_PHASES: ReadonlySet<string> = new Set([
+  "CAMERA_REQUESTED",
+  "PERMISSION_PENDING",
+  "CAMERA_STARTING",
+  "CAPTURING",
+  "RECOVERING",
+]);
+
 function PolicyNeutralViewport({
   viewportRef,
   phase,
@@ -397,6 +408,7 @@ function PolicyNeutralViewport({
     <div
       className="relative min-h-[22rem] overflow-hidden rounded-2xl border border-slate-700 bg-black shadow-inner"
       aria-label="Barcode scanner camera viewport"
+      data-tcds-scanner-viewport=""
     >
       <div ref={viewportRef} className="absolute inset-0" />
       <div className="pointer-events-none absolute left-3 top-3 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">

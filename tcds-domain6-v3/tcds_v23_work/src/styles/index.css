@@ -137,3 +137,11 @@ button:disabled { cursor: not-allowed; opacity: .56; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* G6-CAM01: in the Pack/Ship scanner the app owns camera resume. The Scandit SDK's own
+   "Tap/click to resume scanning" overlay restarts the camera outside the app's scanner state
+   (black or frozen preview while the app still says PAUSED), so it is not offered there.
+   Start / Continue Camera Scan is the one way back. */
+[data-tcds-scanner-viewport] .scandit-camera-recovery {
+  display: none !important;
+}

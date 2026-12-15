@@ -31,8 +31,9 @@ export function ScannerPermissionGate({
       "The browser could not establish camera access.",
   };
 
+  // G6-CAM04: solid tone, readable on the light Pack/Ship panel as well as on dark screens.
   return (
-    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+    <div className="rounded-xl border border-amber-700 bg-amber-800 px-4 py-3 text-sm font-semibold text-white">
       {messages[permission]}
     </div>
   );
