@@ -23,7 +23,7 @@ import { bindPackShipManualOperation } from './scanning/packShipManualOperation'
 import { selectPackShipTaskSnapshot } from './scanning/packShipTaskSnapshot';
 import { isUncertainPackShipError, type PackShipActionOutcome, type PendingPackShipRetry } from './scanning/packShipRetry';
 import { contentsStepGuidance, labelStepGuidance, PAIRABLE_LABEL_STATUSES } from './controls/packShipStepGuidance';
-import { pairRefusalGuidance, rememberPackShipRefusal, type LastPackShipRefusal } from './messages/packShipRefusalMemory';
+import { isActionablePackShipRefusal, isSupersededPairRefusal, pairRefusalGuidance, rememberPackShipRefusal, type LastPackShipRefusal } from './messages/packShipRefusalMemory';
 import { LastRefusalCard } from './components/LastRefusalCard';
 import type { CapturePolicyAuthority } from '../../lib/scanning/workflow/policy/CapturePolicyAuthority';
 
@@ -259,14 +259,23 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   const canStage = task?.carrierLabel.status === 'SCAN_VERIFIED' && task.completionGates.every((g) => !g.blocking || g.state === 'PASS');
   const shipmentId = task?.shipmentId || '';
   const inline = (field: PackShipMessage['field']) => message?.presentation === 'INLINE' && message.field === field ? message : null;
-  const rawBanner = message?.presentation === 'BANNER' ? message : task?.operationalMessages?.find((m) => m.presentation === 'BANNER' && m.blocking) || null;
+  // G6-D02: a label-pair refusal the server has since superseded (pair SCAN_VERIFIED) is no longer shown.
+  const liveMessage = message && isSupersededPairRefusal(message, task?.carrierLabel.status) ? null : message;
+  const rawBanner = liveMessage?.presentation === 'BANNER' ? liveMessage : task?.operationalMessages?.find((m) => m.presentation === 'BANNER' && m.blocking) || null;
   const banner = rawBanner ? pairRefusalGuidance(rawBanner, task?.carrierLabel.status) : null;
   // Shown once the refusal is no longer the screen's current message, e.g. after an offline warning or a reconnect re-read.
   const shownLastRefusal = lastRefusal && lastRefusal.taskId === taskId && message !== lastRefusal.message
+    && !isSupersededPairRefusal(lastRefusal.message, task?.carrierLabel.status)
     ? { ...lastRefusal, message: pairRefusalGuidance(lastRefusal.message, task?.carrierLabel.status) } : null;
 
   // The panel reports only accepted scans here; an accepted scan supersedes the last refusal.
-  const acceptScannerSnapshot = useCallback((next: PackShipTask) => { applyTaskSnapshot(next); setLastRefusal(null); }, [applyTaskSnapshot]);
+  // G6-D02: it also clears a business refusal still in the banner, as an accepted typed action does (mutate);
+  // network, session and claim messages stay until their own state changes.
+  const acceptScannerSnapshot = useCallback((next: PackShipTask) => {
+    applyTaskSnapshot(next);
+    setLastRefusal(null);
+    setMessage((current) => (current && isActionablePackShipRefusal(current) ? null : current));
+  }, [applyTaskSnapshot]);
 
   const handlePrimary = () => {
     if (!message) return;
@@ -338,7 +347,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
 
   return <><AppHeader title="Pack & Ship" subtitle="Packing custody → shipping authorization" />
     {toast && <PackShipToast title={toast.title} detail={toast.detail} onDismiss={() => setToast(null)}/>} 
-    <div aria-live="assertive" className="sr-only">{message?.announce}</div>
+    <div aria-live="assertive" className="sr-only">{liveMessage?.announce}</div>
     <div className="mx-auto max-w-md space-y-4 p-4 pb-28">
       {!online && <WorkflowMessageBanner message={resolvePackShipMessage('NETWORK_ERROR', undefined, { title:'Offline — carrier and shipment actions are blocked', explanation:'Downloaded instructions remain visible, but task state and carrier information may be stale.', nextAction:'Reconnect before confirming contents, sealing, purchasing a label, printing, or staging the package.' })} onPrimary={() => void syncTask('user')} onDetails={() => setDetailMessage(resolvePackShipMessage('NETWORK_ERROR'))}/>} 
       {banner && <div ref={bannerRef}><WorkflowMessageBanner message={banner} onPrimary={handlePrimary} onSecondary={() => setDetailMessage(banner)} onDetails={() => setDetailMessage(banner)}/></div>} 

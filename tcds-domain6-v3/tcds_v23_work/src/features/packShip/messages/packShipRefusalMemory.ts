@@ -51,3 +51,15 @@ export function pairRefusalGuidance(
   if (labelStatus && PAIRABLE_LABEL_STATUSES.has(labelStatus)) return message;
   return { ...message, nextAction: PAIR_CLOSED_NEXT_ACTION };
 }
+
+/**
+ * G6-D02: once the server reports the label pair as SCAN_VERIFIED, an earlier label-pair refusal is out of date.
+ * It is never shown again (as the banner or the Last refusal card), so it cannot tell the operator not to ship a
+ * package whose pair the server has accepted.
+ */
+export function isSupersededPairRefusal(
+  message: PackShipMessage,
+  labelStatus: PackShipTask['carrierLabel']['status'] | undefined,
+): boolean {
+  return PAIR_REFUSALS.has(message.code) && labelStatus === 'SCAN_VERIFIED';
+}
