@@ -330,3 +330,36 @@ refused while blocked; a background and return does not reopen it; and a new Sta
 authorization returns.
 
 **Certification result.** PASS. Capture suite 58/58. All four tests fail against the previous controller.
+
+---
+
+## CR-6.2B-20 — New video element for every camera start on iOS (CAM-03)
+
+**Finding.** After Stop and Start, the camera picture was sometimes a narrow band with black bars on both
+sides. Seen on iPhone, iOS 27.2.1, in the installed app and in Safari.
+
+**Root cause.** The SDK keeps one `<video>` for the whole page and puts every new camera stream on it. On
+iOS 27, WebKit can then paint the picture at 9/16 of its size (WebKit bug 330932, fixed in WebKit in
+November 2026; no iOS release with the fix is named yet). The band measured 188 px in a 334 px viewport, which
+is exactly 9/16. The stream calls recorded for narrow and for normal starts are identical, so it is a timing
+fault in WebKit and not a wrong call order here. A new `DataCaptureView` per start is not the cause: with the
+SDK's own camera and view code outside the app, 8 of 8 starts were normal.
+
+**Affected files.** `src/lib/scanning/providers/scandit/scanditCamera.ts`,
+`src/lib/scanning/providers/scandit/scanditCameraVideo.ts` (new).
+
+**Fix.** On iOS, every camera start first gives the SDK's camera manager a new `<video>` copied from the old one.
+All starts go through `startCamera`, so this covers Start, Resume, the fallback camera and the return of a
+browser tab from the background. Other platforms keep the SDK's element.
+
+The camera manager is not public SDK API. It is checked at runtime, and without the expected shape the camera
+starts as before. A test pins the shape to the installed SDK, so an SDK upgrade that changes it fails
+certification. Remove this change once the iOS versions in use contain the WebKit fix.
+
+**Test added.** `cameraVideoElement`, seven cases: no video element gets a second stream on iOS; the new element
+is shown, muted and inline; a browser tab restore uses a new element in the same view; iPad; other platforms
+are unchanged; the camera still starts without a camera manager; and the installed SDK has the expected shape.
+
+**Certification result.** PASS. Capture suite 66/66. With the fix switched off, three of the seven cases fail. On the
+phone, a blind test in the running app (24 starts, random order) gave a narrow picture in 6 of 12 starts with the
+SDK's element and in 0 of 12 with a new element. The built fix itself still needs its device test after deployment.

@@ -9,6 +9,10 @@ import {
   BarcodeCapture,
 } from "@scandit/web-datacapture-barcode";
 
+import {
+  renewCameraVideo,
+} from "./scanditCameraVideo";
+
 export type ScanditCameraObservedState =
   | "ON"
   | "OFF"
@@ -45,6 +49,8 @@ export async function prepareCamera(
 export async function startCamera(
   camera: Camera,
 ): Promise<void> {
+  renewCameraVideo(camera);
+
   await camera.switchToDesiredState(
     FrameSourceState.On,
   );

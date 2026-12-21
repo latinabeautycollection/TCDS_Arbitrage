@@ -94,6 +94,35 @@ export class FakeCapture {
   }
 }
 
+/**
+ * The SDK's camera manager owns one <video> for the whole page: views mount it, and
+ * every camera start gives it the new stream.
+ */
+export class FakeCameraManager {
+  videoElement: HTMLVideoElement =
+    document.createElement("video");
+
+  constructor() {
+    this.videoElement.muted = true;
+    this.videoElement.setAttribute(
+      "playsinline",
+      "true",
+    );
+  }
+
+  connectedCallback(
+    placeholder: Element,
+  ): void {
+    placeholder.replaceWith(
+      this.videoElement,
+    );
+  }
+
+  disconnectedCallback(): void {
+    this.videoElement.remove();
+  }
+}
+
 export class FakeCamera {
   state = "off";
   torchState = "off";
@@ -107,6 +136,8 @@ export class FakeCamera {
   constructor(
     public readonly position: string,
     public readonly deviceId: string,
+    public readonly cameraManager: unknown =
+      sdk.cameraManager,
   ) {}
 
   async applySettings(
@@ -126,6 +157,9 @@ export class FakeCamera {
 
       if (failure) throw failure;
 
+      sdk.streamedVideos.push(
+        sdk.cameraManager.videoElement,
+      );
       this.state = "on";
       this.notify("on");
 
@@ -215,12 +249,22 @@ export class FakeView {
   ): void {
     this.attachedTo = element;
     sdk.attachedViews += 1;
+
+    const placeholder =
+      document.createElement("div");
+    (element as HTMLElement).append(
+      placeholder,
+    );
+    sdk.cameraManager.connectedCallback(
+      placeholder,
+    );
   }
 
   detachFromElement(): void {
     this.attachedTo = null;
     this.detachCount += 1;
     sdk.detachedViews += 1;
+    sdk.cameraManager.disconnectedCallback();
   }
 }
 
@@ -236,6 +280,11 @@ class Fake {
   cameras: FakeCamera[] = [];
   captures: FakeCapture[] = [];
   views: FakeView[] = [];
+  cameraManager = new FakeCameraManager();
+  /** The <video> each successful camera start put its stream on. */
+  streamedVideos: HTMLVideoElement[] = [];
+  /** False models an SDK build that no longer exposes its camera manager. */
+  exposesCameraManager = true;
   cameraStartFailures: unknown[] = [];
   cameraStopFailures: unknown[] = [];
   onCameraStarted:
@@ -250,6 +299,10 @@ class Fake {
     this.cameras = [];
     this.captures = [];
     this.views = [];
+    this.cameraManager =
+      new FakeCameraManager();
+    this.streamedVideos = [];
+    this.exposesCameraManager = true;
     this.cameraStartFailures = [];
     this.cameraStopFailures = [];
     this.onCameraStarted = null;
@@ -263,6 +316,9 @@ class Fake {
     const camera = new FakeCamera(
       position,
       `camera-${this.cameras.length + 1}`,
+      this.exposesCameraManager
+        ? this.cameraManager
+        : null,
     );
 
     this.cameras.push(camera);
