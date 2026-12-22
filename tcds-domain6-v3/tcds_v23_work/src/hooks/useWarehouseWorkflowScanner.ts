@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBarcodeScanner } from "./useBarcodeScanner";
+import type { BarcodeCaptureExecutionPolicy } from "../lib/scanning/capture/BarcodeCaptureCapability";
 import type { WorkflowScanDecision } from "../lib/scanning/workflow/contracts/WorkflowScanDecision";
 import type {
   ScannerControl,
@@ -48,10 +49,16 @@ export function useWarehouseWorkflowScanner(
   const contextRef = useRef(options.context);
   contextRef.current = options.context;
 
+  // OUT-01: the policy the camera was last started with, so the screen can show the area it reads.
+  const [executionPolicy, setExecutionPolicy] = useState<BarcodeCaptureExecutionPolicy | null>(null);
+
   const control = useMemo<ScannerControl>(() => ({
     pause: () => scannerRef.current.pause(),
     resume: () => scannerRef.current.resume(),
-    start: (startOptions) => scannerRef.current.start(startOptions),
+    start: (startOptions) => {
+      setExecutionPolicy(startOptions.executionPolicy);
+      return scannerRef.current.start(startOptions);
+    },
   }), []);
 
   const coordinatorRef = useRef<WorkflowScanCoordinator | null>(null);
@@ -130,5 +137,5 @@ export function useWarehouseWorkflowScanner(
     await settle(() => coordinator.retry(contextRef.current));
   }, [coordinator, settle]);
 
-  return { ...scanner, decision, captureState, retryAvailable, begin, retry };
+  return { ...scanner, decision, captureState, retryAvailable, executionPolicy, begin, retry };
 }

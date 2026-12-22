@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ScannerPermissionGate } from "../../../components/scanning/ScannerPermissionGate";
 import { ScannerStatus } from "../../../components/scanning/ScannerStatus";
 import { useWarehouseWorkflowScanner } from "../../../hooks/useWarehouseWorkflowScanner";
-import type { CapturePolicyAuthority } from "../../../lib/scanning/workflow/policy/CapturePolicyAuthority";
+import type { BarcodeScanAreaPolicy } from "../../../lib/scanning/capture/BarcodeCaptureCapability";
+import { getCapturePolicyEnvelope } from "../../../lib/scanning/policy/capturePolicyEnvelopeRegistry";
+import { captureContextFor, type CapturePolicyAuthority } from "../../../lib/scanning/workflow/policy/CapturePolicyAuthority";
 import {
   createPackShipCoordinator,
   packShipCameraScanEnabled,
@@ -334,7 +336,12 @@ function ActivePackShipScannerPanel({
 
       <div className="mt-3 space-y-3">
         <ScannerPermissionGate permission={scanner.status.permission} />
-        <PolicyNeutralViewport viewportRef={scanner.viewportRef} phase={scanner.status.phase} />
+        <PolicyNeutralViewport
+          viewportRef={scanner.viewportRef}
+          phase={scanner.status.phase}
+          scanArea={cameraRunning ? scanner.executionPolicy?.scanArea : undefined}
+          hint={stepHint(plan)}
+        />
         <ScannerStatus status={scanner.status} />
       </div>
 
@@ -397,12 +404,27 @@ export const CAMERA_RUNNING_PHASES: ReadonlySet<string> = new Set([
   "RECOVERING",
 ]);
 
+/** The certified 6.2C hint for this step, for example "Center one outbound location label in the scan area." */
+function stepHint(plan: PackShipScanPlan): string | null {
+  const { workflow, workflowStep, captureIntent } = plan.context;
+  const contextId = captureContextFor(workflow, workflowStep, captureIntent.intent);
+  return contextId && getCapturePolicyEnvelope(contextId).operatorHint;
+}
+
+/**
+ * OUT-01: a barcode outside the scan area is ignored without any sign, and the area differs per step. The frame is
+ * the area of the policy the camera is running with, centred as the SDK applies it.
+ */
 function PolicyNeutralViewport({
   viewportRef,
   phase,
+  scanArea,
+  hint,
 }: {
   viewportRef: (node: HTMLDivElement | null) => void;
   phase: string;
+  scanArea?: BarcodeScanAreaPolicy;
+  hint: string | null;
 }) {
   return (
     <div
@@ -411,12 +433,22 @@ function PolicyNeutralViewport({
       data-tcds-scanner-viewport=""
     >
       <div ref={viewportRef} className="absolute inset-0" />
+      {scanArea ? (
+        <div
+          className="pointer-events-none absolute inset-0 m-auto rounded-xl border-2 border-white/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.20)]"
+          style={{ width: `${scanArea.widthFraction * 100}%`, height: `${scanArea.heightFraction * 100}%` }}
+          data-scan-area=""
+          aria-hidden="true"
+        />
+      ) : null}
       <div className="pointer-events-none absolute left-3 top-3 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">
         {phase}
       </div>
-      <div className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-xl bg-black/70 px-3 py-2 text-xs text-white/90">
-        Scan-area guidance follows the governed Warehouse Control / 6.2C capture profile.
-      </div>
+      {hint ? (
+        <div className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-xl bg-black/70 px-3 py-2 text-xs text-white/90">
+          {hint}
+        </div>
+      ) : null}
     </div>
   );
 }
