@@ -29,6 +29,10 @@ export function Login() {
   // The phone already holds this account's passkey (it was set up here before): say so instead of showing an error.
   const [faceIdAlreadyOn, setFaceIdAlreadyOn] = useState(false);
   const passwordSignIn = useRef(false);
+  // G6-UI-03: until the first session check has finished, nobody knows yet whether this phone is signed in, so the
+  // sign-in form is not shown (a signed-in user saw it flash before the Dashboard). Later re-checks keep the form.
+  const firstCheckDone = useRef(state !== 'bootstrapping');
+  if (state !== 'bootstrapping') firstCheckDone.current = true;
 
   const requestedReturn = (location.state as { from?: string } | null)?.from ?? '/dashboard';
   const redirectTo = /^\/(?:dashboard|pack-ship|receive|photos|verify|storage|inventory|pick|returns|settings)(?:\?[^#]*)?$/.test(requestedReturn)
@@ -114,6 +118,15 @@ export function Login() {
   }
 
   if (session?.authenticated) return <Navigate to={redirectTo} replace />;
+
+  if (!firstCheckDone.current) {
+    return (
+      <div className="safe-top safe-bottom flex min-h-[100dvh] flex-col items-center justify-center gap-4 px-4" role="status" aria-live="polite">
+        <BrandMark />
+        <p className="text-sm font-black text-tcds-muted">Checking sign-in…</p>
+      </div>
+    );
+  }
 
   async function submitPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

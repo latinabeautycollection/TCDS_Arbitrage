@@ -355,7 +355,7 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
 
       <ScreenCard>
         <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-[.2em] text-tcds-gold">Packing Task</p><h2 className="font-display text-xl font-black text-tcds-ink">{task.taskNumber}</h2><p className="text-sm text-tcds-muted">Order {task.orderNumber} · Station {task.stationCode === 'UNASSIGNED' ? 'Not assigned' : task.stationCode}</p></div><button disabled={busy || scanActive || scannerReconciling} onClick={() => void syncTask('user')} className="tcds-focus rounded-xl border border-tcds-line p-2 disabled:opacity-50" aria-label="Refresh packing task"><RefreshCw size={18}/></button></div>
-        <div className="mt-3 grid grid-cols-2 gap-2 text-xs"><Metric label="Employee" value={task.employeeName}/><Metric label="Carrier cutoff" value={task.carrierCutoffAt || 'Not assigned'}/></div>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-xs"><Metric label="Employee" value={task.employeeName}/><Metric label="Carrier cutoff" value={formatCarrierCutoff(task.carrierCutoffAt)}/></div>
         <div className="mt-4"><ReadinessGrid readiness={task.readiness}/></div>
       </ScreenCard>
 
@@ -441,6 +441,12 @@ export function PackShipScreen({ capturePolicyAuthority }: PackShipScreenProps =
   </>;
 }
 
-function Metric({ icon, label, value }: { icon?: JSX.Element; label: string; value: string }) { return <div className="rounded-2xl bg-tcds-surface p-3">{icon && <span className="text-tcds-gold">{icon}</span>}<p className="mt-1 text-[10px] font-black uppercase tracking-[.14em] text-tcds-muted">{label}</p><p className="font-black text-tcds-ink">{value}</p></div>; }
+// G6-UI-02: same local date and time as the packing queue (PackShipQueueScreen); a value that isn't a date is shown as sent.
+export function formatCarrierCutoff(value?: string | null): string {
+  if (!value) return 'Not assigned';
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toLocaleString() : value;
+}
+function Metric({ icon, label, value }: { icon?: JSX.Element; label: string; value: string }) { return <div className="min-w-0 rounded-2xl bg-tcds-surface p-3">{icon && <span className="text-tcds-gold">{icon}</span>}<p className="mt-1 text-[10px] font-black uppercase tracking-[.14em] text-tcds-muted">{label}</p><p className="break-words font-black text-tcds-ink">{value}</p></div>; }
 function Action({ label, disabled, onClick }: { label: string; disabled: boolean; onClick: () => void }) { return <button disabled={disabled} onClick={onClick} className="min-h-14 rounded-2xl border border-tcds-line bg-white px-3 text-sm font-black disabled:cursor-not-allowed disabled:opacity-50">{label}</button>; }
 function RateCard({ rate, selected, disabled, onSelect }: { rate: RateOption; selected: boolean; disabled: boolean; onSelect: () => void }) { return <button onClick={onSelect} disabled={disabled || rate.approvalRequired} className={`w-full rounded-2xl border p-4 text-left disabled:opacity-60 ${selected ? 'border-tcds-gold bg-tcds-gold/10' : 'border-tcds-line bg-white'}`}><div className="flex justify-between gap-3"><div><p className="font-black">{rate.carrier} {rate.service}</p><p className="text-xs text-tcds-muted">Delivery {rate.estimatedDelivery} · On-time {Math.round(rate.onTimeConfidence * 100)}%</p></div><p className="font-black">{rate.currency} {rate.totalCost.toFixed(2)}</p></div><div className="mt-2 flex flex-wrap gap-2 text-[10px] font-black uppercase tracking-[.12em]"><span>{rate.lossRisk} risk</span><span>Profit {rate.profitImpact >= 0 ? '+' : ''}{rate.profitImpact.toFixed(2)}</span>{rate.recommended && <span className="text-tcds-green">Recommended</span>}{rate.approvalRequired && <span className="text-tcds-warning">Approval required</span>}</div></button>; }
