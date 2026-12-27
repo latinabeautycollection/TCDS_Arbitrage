@@ -61,3 +61,9 @@ export function createScanditPrecacheEntries(
 }
 
 export const SCANDIT_MAXIMUM_FILE_SIZE_TO_CACHE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * G6-CAM-05: the Scandit SDK appends ?v=<sdkVersion> to its engine requests (.wasm?v=8.5.3, .js?v=8.5.3) while the
+ * precache stores them without a query. Workbox defaults plus `v`, so those requests are served from the precache.
+ */
+export const SCANDIT_IGNORE_URL_PARAMETERS: RegExp[] = [/^utm_/, /^fbclid$/, /^v$/];

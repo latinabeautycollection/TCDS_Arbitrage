@@ -300,14 +300,25 @@ function ActivePackShipScannerPanel({
   // Start stays for every settled phase (paused after a scan or a background, stopped, failed).
   const cameraRunning = CAMERA_RUNNING_PHASES.has(scanner.status.phase);
 
+  // G6-CAM-05: between the Start tap and the camera request the SDK loads its engine (up to ~15 s on a cold start) while
+  // the scanner still reports IDLE, so the tap looked ignored. Show that it is working, and don't accept a second Start.
+  // scanner.begin() runs for the whole capture, so "preparing" ends as soon as the scanner leaves IDLE/STOPPED.
+  const [preparing, setPreparing] = useState(false);
+  const engineLoading = scanner.status.phase === "IDLE" || scanner.status.phase === "STOPPED";
+  useEffect(() => { if (!engineLoading) setPreparing(false); }, [engineLoading]);
+  const showPreparing = preparing && engineLoading;
+
   const begin = async () => {
-    if (startBlocked) return;
+    if (startBlocked || showPreparing) return;
+    if (engineLoading) setPreparing(true);
     try {
       await scanner.stop().catch(() => undefined);
       scanner.clearObservation();
       await scanner.begin();
     } catch (error) {
       onError(error);
+    } finally {
+      setPreparing(false);
     }
   };
 
@@ -342,6 +353,11 @@ function ActivePackShipScannerPanel({
           scanArea={cameraRunning ? scanner.executionPolicy?.scanArea : undefined}
           hint={stepHint(plan)}
         />
+        {showPreparing ? (
+          <p role="status" aria-live="polite" className="rounded-xl bg-tcds-surface p-3 text-sm font-black text-tcds-ink">
+            {PREPARING_CAMERA_TEXT}
+          </p>
+        ) : null}
         <ScannerStatus status={scanner.status} />
       </div>
 
@@ -370,7 +386,7 @@ function ActivePackShipScannerPanel({
         ) : cameraRunning ? null : (
           <button
             type="button"
-            disabled={startBlocked}
+            disabled={startBlocked || showPreparing}
             onClick={() => void begin()}
             className="min-h-12 rounded-xl bg-tcds-black px-4 text-sm font-black text-white disabled:opacity-50"
           >
@@ -395,6 +411,8 @@ function ActivePackShipScannerPanel({
     </section>
   );
 }
+
+export const PREPARING_CAMERA_TEXT = "Preparing camera…";
 
 export const CAMERA_RUNNING_PHASES: ReadonlySet<string> = new Set([
   "CAMERA_REQUESTED",

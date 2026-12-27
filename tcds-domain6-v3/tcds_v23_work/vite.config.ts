@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import {
   createScanditPrecacheEntries,
+  SCANDIT_IGNORE_URL_PARAMETERS,
   SCANDIT_MAXIMUM_FILE_SIZE_TO_CACHE_BYTES,
 } from './config/vite/scanditPwaPrecache';
 
@@ -24,6 +25,11 @@ export default defineConfig({
         globPatterns: [],
         additionalManifestEntries: createScanditPrecacheEntries(),
         maximumFileSizeToCacheInBytes: SCANDIT_MAXIMUM_FILE_SIZE_TO_CACHE_BYTES,
+        // G6-CAM-05: the SDK requests its engine as ...sdk-barcode-simd.wasm?v=8.5.3 (and .js?v=8.5.3), but the precache
+        // holds it without the query, so every cold start downloaded the 7.5 MB engine again (15-36 s, Sourabh 26 Dec).
+        // Ignoring `v` serves the precached copy. The version is already in the path (/scandit/<version>/), and each
+        // entry carries its sha256 revision, so an old engine cannot be served. Workbox defaults kept (utm_*, fbclid).
+        ignoreURLParametersMatching: SCANDIT_IGNORE_URL_PARAMETERS,
       },
     }),
   ],
